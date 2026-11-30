@@ -16,6 +16,7 @@ export default function PreCadastro({ onLogout }) {
   const [sucesso, setSucesso] = useState(null);
   const [arquivoCsv, setArquivoCsv] = useState(null);
   const [importando, setImportando] = useState(false);
+  const [erroCsv, setErroCsv] = useState(null);
   const [resultadoCsv, setResultadoCsv] = useState(null);
 
   async function handleSubmit(event) {
@@ -39,16 +40,19 @@ export default function PreCadastro({ onLogout }) {
       setNomeCompleto("");
       setCpf("");
     } catch (err) {
-      setErro(err.response?.data?.detail || "Não foi possível realizar o pré-cadastro.");
+      const detalhe = err.response?.data?.detail;
+      setErro(typeof detalhe === "string" ? detalhe : err.response?.status === 422
+        ? "Confira os dados do cadastro e tente novamente."
+        : "Não foi possível realizar o pré-cadastro.");
     } finally {
       setCarregando(false);
     }
   }
 
   async function importarCsv() {
-    if (!arquivoCsv) return;
+    if (!arquivoCsv || importando) return;
     setImportando(true);
-    setErro(null);
+    setErroCsv(null);
     setResultadoCsv(null);
     try {
       const form = new FormData();
@@ -57,7 +61,8 @@ export default function PreCadastro({ onLogout }) {
       setResultadoCsv(data);
       setArquivoCsv(null);
     } catch (err) {
-      setErro(err.response?.data?.detail || "Não foi possível importar a planilha CSV.");
+      const detalhe = err.response?.data?.detail;
+      setErroCsv(typeof detalhe === "string" ? detalhe : "Não foi possível importar a planilha CSV.");
     } finally {
       setImportando(false);
     }
@@ -112,8 +117,16 @@ export default function PreCadastro({ onLogout }) {
 
           <section className="csv-import-card">
             <div><FileSpreadsheet size={22}/><span><strong>Importar planilha CSV</strong><small>Colunas mínimas: nome, email e cpf.</small></span></div>
-            <label className="csv-file-picker"><Upload size={17}/>{arquivoCsv?.name || "Selecionar arquivo .csv"}<input hidden type="file" accept=".csv,text/csv" onChange={(event) => { setArquivoCsv(event.target.files?.[0] || null); setResultadoCsv(null); }}/></label>
+            <label className="csv-file-picker"><Upload size={17}/>{arquivoCsv?.name || "Selecionar arquivo .csv"}<input hidden type="file" accept=".csv,text/csv" disabled={importando} onChange={(event) => {
+              const arquivo = event.target.files?.[0];
+              event.target.value = "";
+              if (!arquivo) return;
+              setArquivoCsv(arquivo);
+              setErroCsv(null);
+              setResultadoCsv(null);
+            }}/></label>
             <button type="button" className="brand-button" disabled={!arquivoCsv || importando} onClick={importarCsv}>{importando ? "Importando…" : "Importar candidatos"}</button>
+            {erroCsv && <div className="alert error-alert" role="alert">{erroCsv}</div>}
             {resultadoCsv && <div className={resultadoCsv.erros?.length ? "alert error-alert" : "alert success-alert"}><strong>{resultadoCsv.total_processados} linha(s) processada(s)</strong><span>{resultadoCsv.novos_usuarios} novo(s), {resultadoCsv.usuarios_atualizados} atualizado(s){resultadoCsv.erros?.length ? ` e ${resultadoCsv.erros.length} erro(s).` : "."}</span>{resultadoCsv.erros?.length > 0 && <ul>{resultadoCsv.erros.map((item) => <li key={`${item.linha}-${item.email || "sem-email"}`}>Linha {item.linha}: {item.erro}</li>)}</ul>}</div>}
           </section>
 
@@ -168,7 +181,7 @@ export default function PreCadastro({ onLogout }) {
               />
             </div>
 
-            {erro && <div className="alert error-alert">{erro}</div>}
+            {erro && <div className="alert error-alert" role="alert">{erro}</div>}
 
             {sucesso && (
               <div

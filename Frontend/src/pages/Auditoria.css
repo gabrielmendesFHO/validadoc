@@ -153,3 +153,17 @@
   .audit-page .audit-decision-card { padding: 18px; }
   .audit-page .audit-decision-footer { align-items: stretch; flex-direction: column; gap: 14px; }
 }
+.audit-correction-form {
+  display: grid;
+  gap: 0.65rem;
+  margin-top: 1rem;
+}
+
+.audit-correction-form textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.audit-correction-form button {
+  justify-self: start;
+}

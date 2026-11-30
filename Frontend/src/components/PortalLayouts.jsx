@@ -2,6 +2,7 @@ import { ClipboardCheck, ClipboardList, LayoutDashboard, LogOut, ShieldCheck, Us
 import { useEffect, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import api from "../api/client";
+import { lerUsuario } from "../api/session";
 import "./PortalLayouts.css";
 const nav = [["/dashboard", "Dashboard", LayoutDashboard], ["/fila-auditoria", "Fila de auditoria", ClipboardCheck], ["/pre-cadastro", "Pré-cadastro", UserPlus]];
 const nivelJornada = { PRE_CADASTRADO: 0, KYC_PENDENTE: 1, KYC_VALIDADO: 2, FAMILIA_PENDENTE: 2, DOCS_PENDENTES: 3, PRONTO_AUDITORIA: 4, CONCLUIDO: 5, ABANDONO: 5 };
@@ -19,7 +20,8 @@ export function CandidateTopbar({ title, onLogout }) {
   const nivel = nivelJornada[status] ?? 0;
   return <header className="candidate-topbar"><button className="logo-button" onClick={() => navigate("/acompanhamento")}><ShieldCheck /> ValidaDoc</button><nav className="candidate-nav"><NavLink to="/acompanhamento">Acompanhamento</NavLink>{nivel >= 2 && <NavLink to="/familia">Familiares</NavLink>}{nivel >= 3 && <NavLink to="/dashboard"><ClipboardList size={15}/> Comprovantes</NavLink>}</nav><div><span>{title}</span><button className="quiet-button" onClick={onLogout}>Sair <LogOut size={16} /></button></div></header>;
 }
-export function AnalystLayout({ children, onLogout }) {
+export function AnalystLayout({ children, onLogout, usuario }) {
+  const perfil = usuario?.perfil ?? lerUsuario()?.perfil;
   return (
     <main className="sidebar-layout">
       <aside className="sidebar-nav">
@@ -29,7 +31,7 @@ export function AnalystLayout({ children, onLogout }) {
         </div>
         <p>PORTAL DO ANALISTA</p>
         <nav className="sidebar-menu" aria-label="Portal do analista">
-          {nav.map(([to, label, Icon]) => (
+          {nav.filter(([to]) => to !== "/pre-cadastro" || perfil === "ADMIN").map(([to, label, Icon]) => (
             <NavLink key={label} to={to} className="sidebar-nav-item">
               <span className="sidebar-nav-icon" aria-hidden="true"><Icon size={20} strokeWidth={1.8}/></span>
               <span className="sidebar-nav-label">{label}</span>

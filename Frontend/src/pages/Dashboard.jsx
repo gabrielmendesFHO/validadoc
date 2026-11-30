@@ -1,11 +1,15 @@
-import { AlertTriangle, CheckCircle2, ChevronDown, Clock3, FileText, FileUp, Loader2, RefreshCw, Search, UserPlus, UsersRound } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { AlertTriangle, CheckCircle2, Clock3, FileText, Loader2, RefreshCw, Search, UserPlus, UsersRound } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import api from "../api/client";
 import "./Dashboard.css";
-import { AnalystLayout, CandidateTopbar } from "../components/PortalLayouts";
+import DashboardCandidato from "./DashboardCandidato";
+import { AnalystLayout } from "../components/PortalLayouts";
 import DashboardDrawer from "../components/DashboardDrawer";
+import { ContadoresFila, FiltroEdital, ListaFila } from "../components/FilaOperacional";
+import useFilaOperacional from "../hooks/useFilaOperacional";
+import { atualizarFiltrosFila, lerFiltrosFila } from "../lib/filaAuditoria";
 
 function Badge({ resultado }) { const classe = ["ENVIADO", "Aprovado", "Acessou", "Ativo"].includes(resultado) ? "status-approved" : ["REJEITADO", "Erro IA"].includes(resultado) ? "status-rejected" : ["Sem alertas", "Não acessou"].includes(resultado) ? "status-neutral" : resultado === "PROCESSANDO" ? "status-processing" : "status-warning"; return <span className={`status-badge ${classe}`}>{resultado === "ENVIADO" ? "Enviado" : resultado}</span>; }
 
@@ -39,28 +43,13 @@ function formatarInscricoes(quantidade) {
   return `${quantidade} ${Number(quantidade) === 1 ? "inscrição" : "inscrições"}`;
 }
 
-function DashboardCandidato({ usuario, onLogout }) {
-  const navigate = useNavigate();
-  const [concluindo, setConcluindo] = useState(false);
-  const [pessoas, setPessoas] = useState([]); const [aberto, setAberto] = useState("candidato"); const [erro, setErro] = useState(""); const [inscricaoId, setInscricaoId] = useState(null); const [enviando, setEnviando] = useState("");
-  const carregar = useCallback(async () => { try { const { data: inscricao } = await api.get("/inscricoes/minha"); setInscricaoId(inscricao.id); const { data } = await api.get(`/inscricoes/${inscricao.id}/checklist`); setPessoas([{ id: "candidato", membroId: null, nome: data.candidato?.nome_completo || usuario?.nome_completo || "Titular", subtitulo: "Titular da inscrição", checklist: data.candidato?.checklist || [] }, ...(data.membros || []).map((membro) => ({ id: `membro-${membro.membro_id}`, membroId: membro.membro_id, nome: membro.nome_completo, subtitulo: "Familiar", checklist: membro.checklist || [] }))]); } catch (err) { setErro(err.response?.data?.detail || "Não foi possível carregar seus documentos."); } }, [usuario]);
-  useEffect(() => { const timer = setTimeout(carregar, 0); return () => clearTimeout(timer); }, [carregar]);
-  useEffect(() => { const timer = setInterval(carregar, 5000); return () => clearInterval(timer); }, [carregar]);
-  async function enviarArquivo(file, pessoa, item) { if (!file || !inscricaoId) return; const chave = `${pessoa.id}-${item.solicitado_id}`; setEnviando(chave); setErro(""); try { const form = new FormData(); form.append("inscricao_id", inscricaoId); form.append("solicitado_id", item.solicitado_id); if (pessoa.membroId) form.append("membro_id", pessoa.membroId); form.append("file", file); await api.post("/documentos/upload", form); await carregar(); } catch (err) { setErro(err.response?.data?.detail || "Não foi possível enviar o documento."); } finally { setEnviando(""); } }
-  async function concluirEnvio() {
-    setConcluindo(true); setErro("");
-    try {
-      await api.post(`/inscricoes/${inscricaoId}/documentos/concluir`);
-      navigate("/acompanhamento");
-    } catch (err) { setErro(err.response?.data?.detail || "Não foi possível concluir o envio."); }
-    finally { setConcluindo(false); }
-  }
-  return <main className="candidate-page"><CandidateTopbar title="Meus documentos" onLogout={onLogout}/><section className="candidate-dashboard"><header><div><p className="eyebrow">PAINEL DO CANDIDATO</p><h1>Olá, {usuario?.nome_completo?.split(" ")[0] || "candidato"}</h1><p>Veja as pendências e envie documentos sem sair desta página.</p></div></header>{erro && <div className="alert error-alert">{erro}</div>}<h2>Documentos por pessoa</h2><div className="person-cards">{pessoas.map((pessoa) => { const pendentes = pessoa.checklist.flatMap((grupo) => grupo.itens).filter((item) => item.obrigatorio && !["ENVIADO", "ATENCAO"].includes(item.status)).length; const expandido = aberto === pessoa.id; return <article className="person-card" key={pessoa.id}><button className="person-card-head" onClick={() => setAberto(expandido ? "" : pessoa.id)}><span className="person-avatar">{pessoa.nome.charAt(0)}</span><span className="person-info"><strong>{pessoa.nome}</strong><small>{pessoa.subtitulo} · {pendentes ? `${pendentes} pendência${pendentes > 1 ? "s" : ""}` : "Documentação em dia"}</small></span><Badge resultado={pendentes ? "PENDENTE" : "ENVIADO"}/><ChevronDown className={expandido ? "chevron-open" : ""} size={19}/></button>{expandido && <div className="person-documents">{pessoa.checklist.length === 0 ? <p>Nenhum documento configurado para este edital.</p> : pessoa.checklist.flatMap((grupo) => grupo.itens.map((item) => { const chave = `${pessoa.id}-${item.solicitado_id}`; const pronto = ["ENVIADO", "ATENCAO"].includes(item.status); return <div className="person-document" key={chave}><FileText size={19}/><div><strong>{grupo.titulo}{item.rotulo ? ` — ${item.rotulo}` : ""}</strong><small>{item.mensagem_feedback || grupo.descricao || (pronto ? "Documento validado." : "Documento pendente.")}</small></div><Badge resultado={item.status}/><label className="inline-upload">{enviando === chave ? <Loader2 className="spin" size={16}/> : <FileUp size={16}/>}<span>{pronto ? "Substituir" : "Enviar"}</span><input type="file" accept=".pdf,image/png,image/jpeg" disabled={enviando === chave} onChange={(event) => enviarArquivo(event.target.files?.[0], pessoa, item)}/></label></div>; }))}</div>}</article>; })}</div><button className="brand-button" disabled={!inscricaoId || concluindo || Boolean(enviando)} onClick={concluirEnvio}>{concluindo && <Loader2 className="spin" size={17}/>} Concluir envio de documentos</button></section></main>;
-}
-
 function DashboardEquipe({ usuario, onLogout }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [revisaoFila, setRevisaoFila] = useState(0);
+  const processoFila = lerFiltrosFila(searchParams).processo_id;
+  const consultaFila = useFilaOperacional({ processo_id: processoFila, por_pagina: 3, revisao: revisaoFila });
+  const linkFila = processoFila ? `/fila-auditoria?processo_id=${processoFila}` : "/fila-auditoria";
   const filtroResumo = searchParams.get("resumo");
   const selecaoResumo = filtroResumo === "todas"
     ? { titulo: "Inscrições", descricao: "Todas as inscrições do processo, com pessoas e documentos.", dificuldade: false }
@@ -92,31 +81,37 @@ function DashboardEquipe({ usuario, onLogout }) {
   }
   const [busca, setBusca] = useState("");
   const [statusFiltro, setStatusFiltro] = useState("");
-  const [candidatos, setCandidatos] = useState([]);
   const [metricas, setMetricas] = useState(null);
-  const [erro, setErro] = useState("");
-  const [carregando, setCarregando] = useState(true);
   const [atualizadoEm, setAtualizadoEm] = useState(null);
+  const [consultaPainel, setConsultaPainel] = useState(null);
+  const chavePainel = JSON.stringify([busca, statusFiltro, revisaoFila]);
+  const resultadoPainel = consultaPainel?.chave === chavePainel ? consultaPainel : null;
+  const candidatos = resultadoPainel?.candidatos ?? [];
+  const erro = resultadoPainel?.erro;
+  const carregando = !resultadoPainel;
 
-  const carregar = useCallback(async () => {
-    setCarregando(true);
-    setErro("");
-    try {
-      const [resumo, lista] = await Promise.all([
-        api.get("/dashboard/metricas"),
-        api.get("/inscricoes/dashboard/candidatos", { params: { busca, status_funil: statusFiltro || undefined, por_pagina: 100 } }),
-      ]);
-      setMetricas(resumo.data);
-      setCandidatos(lista.data.itens || []);
-      setAtualizadoEm(new Date());
-    } catch (err) {
-      setErro(err.response?.data?.detail || "Não foi possível carregar o painel gerencial.");
-    } finally {
-      setCarregando(false);
-    }
-  }, [busca, statusFiltro]);
-
-  useEffect(() => { const timer = setTimeout(carregar, 250); return () => clearTimeout(timer); }, [carregar]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      try {
+        const [resumo, lista] = await Promise.all([
+          api.get("/dashboard/metricas", { signal }),
+          api.get("/inscricoes/dashboard/candidatos", { signal, params: { busca, status_funil: statusFiltro || undefined, por_pagina: 100 } }),
+        ]);
+        if (signal.aborted) return;
+        setMetricas(resumo.data);
+        setConsultaPainel({ chave: chavePainel, candidatos: lista.data.itens || [] });
+        setAtualizadoEm(new Date());
+      } catch (err) {
+        if (signal.aborted) return;
+        const detalhe = err.response?.data?.detail;
+        setConsultaPainel({ chave: chavePainel, erro: typeof detalhe === "string" && detalhe.trim()
+          ? detalhe : "Não foi possível carregar o painel gerencial." });
+      }
+    }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [busca, statusFiltro, chavePainel]);
 
   const dadosFunil = useMemo(() => Object.entries(metricas?.por_status || {}).map(([status, quantidade]) => ({ status, etapa: STATUS_LABELS[status] || status, quantidade, fill: STATUS_COLORS[status] || "#64748b" })), [metricas]);
   const dadosRosca = useMemo(() => dadosFunil.filter((item) => item.quantidade > 0), [dadosFunil]);
@@ -133,8 +128,22 @@ function DashboardEquipe({ usuario, onLogout }) {
     return [`${formatarInscricoes(quantidade)}${participacao ? ` · ${participacao}` : ""}`, etapa];
   };
 
-  return <AnalystLayout onLogout={onLogout}><main className="dash-shell bi-shell"><section className="dash-card bi-card">
-    <div className="dash-heading bi-heading"><div><p className="eyebrow">VISÃO DA OPERAÇÃO</p><h1>Visão geral do processo seletivo</h1><p className="muted">Acompanhe inscrições, pendências e a fila de auditoria.</p></div><div className="bi-heading-actions"><span className="bi-updated"><Clock3 size={14}/> {atualizadoEm ? `Atualizado às ${atualizadoEm.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : carregando ? "Carregando dados" : "Sem atualização"}</span><button className="secondary-button" onClick={carregar} disabled={carregando}><RefreshCw className={carregando ? "spin" : ""} size={16}/> Atualizar</button>{usuario?.perfil === "ADMIN" && <button className="primary-button" onClick={() => navigate("/pre-cadastro")}><UserPlus size={16}/> Importar candidatos</button>}</div></div>
+  return <AnalystLayout usuario={usuario} onLogout={onLogout}><main className="dash-shell bi-shell"><section className="dash-card bi-card">
+    <div className="dash-heading bi-heading"><div><p className="eyebrow">VISÃO DA OPERAÇÃO</p><h1>Visão geral do processo seletivo</h1><p className="muted">Acompanhe inscrições, pendências e a fila de auditoria.</p></div><div className="bi-heading-actions"><span className="bi-updated"><Clock3 size={14}/> {atualizadoEm ? `Atualizado às ${atualizadoEm.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : carregando ? "Carregando dados" : "Sem atualização"}</span><button className="secondary-button" onClick={() => setRevisaoFila(atual => atual + 1)} disabled={carregando}><RefreshCw className={carregando ? "spin" : ""} size={16}/> Atualizar</button>{usuario?.perfil === "ADMIN" && <button className="primary-button" onClick={() => navigate("/pre-cadastro")}><UserPlus size={16}/> Importar candidatos</button>}</div></div>
+
+    <section className="fila-visao" aria-labelledby="fila-visao-titulo">
+      <header>
+        <div><p className="eyebrow">PRÓXIMAS AÇÕES</p><h2 id="fila-visao-titulo">Fila de auditoria</h2></div>
+        <FiltroEdital editais={consultaFila.editais} processo={processoFila}
+          onChange={valor => setSearchParams(anteriores => atualizarFiltrosFila(anteriores, { processo_id: valor }))}/>
+      </header>
+      <ContadoresFila contadores={consultaFila.dados?.contadores} processo={processoFila}/>
+      <div className="fila-preview">
+        <header><h3>Inscrições em destaque</h3><Link to={linkFila}>Ver fila completa</Link></header>
+        <ListaFila consulta={consultaFila} abrirResumo={id => abrirResumo("todas", id)}
+          vazio="Nenhuma inscrição em andamento neste edital."/>
+      </div>
+    </section>
 
     {erro && <div className="alert error-alert">{erro}</div>}
 
@@ -181,7 +190,7 @@ function DashboardEquipe({ usuario, onLogout }) {
       </article>
     </div>
 
-    <article className="bi-panel bi-table-panel"><header className="bi-table-header"><div><p className="eyebrow">CANDIDATOS</p><h2>Acompanhamento por candidato</h2></div><div className="bi-filters"><label><Search size={16}/><input aria-label="Buscar candidato ou inscrição" value={busca} onChange={(event) => setBusca(event.target.value)} placeholder="Buscar candidato ou inscrição"/></label><select aria-label="Filtrar por etapa do processo" value={statusFiltro} onChange={(event) => setStatusFiltro(event.target.value)}><option value="">Todas as etapas</option>{Object.entries(STATUS_LABELS).map(([status, label]) => <option key={status} value={status}>{label}</option>)}</select></div></header><div className="bi-table-wrap"><table className="history-table candidate-monitor"><thead><tr><th>Candidato</th><th>Etapa</th><th>Acesso</th><th>Dificuldade</th><th>Atividade</th><th>Ações</th></tr></thead><tbody>{carregando && candidatos.length === 0 ? <tr><td colSpan="6" className="bi-empty"><Loader2 className="spin" size={18}/> Carregando candidatos...</td></tr> : erro && candidatos.length === 0 ? <tr><td colSpan="6" className="bi-empty">Lista indisponível. Tente atualizar o painel.</td></tr> : candidatos.length === 0 ? <tr><td colSpan="6" className="bi-empty">Nenhum candidato encontrado para os filtros selecionados.</td></tr> : candidatos.map((item) => <tr key={item.inscricao_id}><td><strong>{item.candidato}</strong><small>{item.email}</small></td><td><span className="bi-stage" style={{ "--stage-color": STATUS_COLORS[item.status_funil] }}>{STATUS_LABELS[item.status_funil] || item.status_funil}</span></td><td><Badge resultado={item.acessou ? "Acessou" : "Não acessou"}/></td><td><Badge resultado={item.com_dificuldade ? "Atenção" : "Sem alertas"}/></td><td><Badge resultado={item.ausente ? "Ausente" : "Ativo"}/></td><td><button className="row-action" aria-label={`Ver resumo de ${item.candidato}`} onClick={() => abrirResumo("todas", item.inscricao_id)}>Ver resumo</button></td></tr>)}</tbody></table></div></article>
+    <article className="bi-panel bi-table-panel"><header className="bi-table-header"><div><p className="eyebrow">CANDIDATOS</p><h2>Acompanhamento por candidato</h2></div><div className="bi-filters"><label><Search size={16}/><input aria-label="Buscar candidato ou inscrição" maxLength={100} value={busca} onChange={(event) => setBusca(event.target.value)} placeholder="Buscar candidato ou inscrição"/></label><select aria-label="Filtrar por etapa do processo" value={statusFiltro} onChange={(event) => setStatusFiltro(event.target.value)}><option value="">Todas as etapas</option>{Object.entries(STATUS_LABELS).map(([status, label]) => <option key={status} value={status}>{label}</option>)}</select></div></header><div className="bi-table-wrap"><table className="history-table candidate-monitor"><thead><tr><th>Candidato</th><th>Etapa</th><th>Acesso</th><th>Dificuldade</th><th>Atividade</th><th>Ações</th></tr></thead><tbody>{carregando && candidatos.length === 0 ? <tr><td colSpan="6" className="bi-empty"><Loader2 className="spin" size={18}/> Carregando candidatos...</td></tr> : erro && candidatos.length === 0 ? <tr><td colSpan="6" className="bi-empty">Lista indisponível. Tente atualizar o painel.</td></tr> : candidatos.length === 0 ? <tr><td colSpan="6" className="bi-empty">Nenhum candidato encontrado para os filtros selecionados.</td></tr> : candidatos.map((item) => <tr key={item.inscricao_id}><td><strong>{item.candidato}</strong><small>{item.email}</small></td><td><span className="bi-stage" style={{ "--stage-color": STATUS_COLORS[item.status_funil] }}>{STATUS_LABELS[item.status_funil] || item.status_funil}</span></td><td><Badge resultado={item.acessou ? "Acessou" : "Não acessou"}/></td><td><Badge resultado={item.com_dificuldade ? "Atenção" : "Sem alertas"}/></td><td><Badge resultado={item.ausente ? "Ausente" : "Ativo"}/></td><td><button className="row-action" aria-label={`Ver resumo de ${item.candidato}`} onClick={() => abrirResumo("todas", item.inscricao_id)}>Ver resumo</button></td></tr>)}</tbody></table></div></article>
   </section></main>{selecaoResumo && <DashboardDrawer key={filtroResumo} selecao={selecaoResumo} rotulosStatus={STATUS_LABELS} onClose={fecharResumo}/>}</AnalystLayout>;
 }
 

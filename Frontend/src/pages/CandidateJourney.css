@@ -1,0 +1,242 @@
+.candidate-page .candidate-state {
+  background: #f4faf6;
+  border: 1px solid #cde4d5;
+  border-radius: 12px;
+  color: #315746;
+  margin: 20px 0 24px;
+  overflow-wrap: anywhere;
+  padding: 18px;
+}
+
+.candidate-page .candidate-state--espera,
+.candidate-page .candidate-state--encerrada {
+  background: #f4f7f5;
+  border-color: #dce6df;
+}
+
+.candidate-state h2,
+.candidate-section-title,
+.candidate-blockers h2 {
+  color: #213e30;
+  font-size: 20px;
+  line-height: 1.25;
+  margin: 0;
+}
+
+.candidate-state h2 svg {
+  vertical-align: -3px;
+}
+
+.candidate-state p:not(.eyebrow),
+.candidate-blockers > p {
+  color: #3f5d4d;
+  line-height: 1.5;
+  margin: 8px 0 0;
+}
+
+.candidate-state .eyebrow {
+  margin: 0 0 6px;
+}
+
+.candidate-state-copy {
+  white-space: pre-line;
+}
+
+.candidate-state .brand-button,
+.candidate-state > a {
+  margin-top: 12px;
+}
+
+.candidate-state > a,
+.candidate-consult-links a {
+  color: #176740;
+  font-weight: 700;
+}
+
+.candidate-page a.brand-button {
+  color: #fff;
+  text-decoration: none;
+}
+
+.candidate-page .brand-button:disabled,
+.candidate-page .inline-upload:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.candidate-consult-links {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.candidate-consult-links a {
+  align-items: center;
+  display: inline-flex;
+  font-size: 14px;
+  min-height: 44px;
+}
+
+.candidate-state .candidate-consult-links {
+  margin-top: 8px;
+}
+
+.candidate-timeline {
+  list-style: none;
+  margin: 16px 0;
+  padding: 0;
+}
+
+.candidate-timeline i,
+.candidate-kyc-form svg,
+.kyc-notice svg {
+  flex-shrink: 0;
+}
+
+.candidate-confirmation {
+  align-items: center;
+  background: #e7f5eb;
+  border-radius: 8px;
+  color: #205d38;
+  display: flex;
+  font-weight: 700;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.candidate-text-action {
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+  min-height: 44px;
+  text-decoration: underline;
+}
+
+.candidate-page .candidate-dashboard > header {
+  gap: 6px 16px;
+  margin-bottom: 16px;
+}
+
+.candidate-page .candidate-blockers {
+  background: #fffbf3;
+  border: 1px solid #ead8b5;
+  border-radius: 12px;
+  margin: 20px 0 24px;
+  padding: 16px;
+}
+
+.candidate-blocker-person {
+  border-top: 1px solid #ead8b5;
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.candidate-blocker-person h3 {
+  color: #453522;
+  font-size: 16px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.candidate-blocker-person ul,
+.person-documents ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.candidate-page .candidate-document {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+}
+
+.candidate-document > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.candidate-page .candidate-document:last-child {
+  border-bottom: 0;
+}
+
+.candidate-page .candidate-document .candidate-document-content {
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.candidate-page .candidate-document small {
+  color: #506659;
+  line-height: 1.5;
+  white-space: pre-line;
+}
+
+.candidate-page .candidate-document .status-badge {
+  margin: 0;
+  white-space: normal;
+}
+
+.candidate-document-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.candidate-page .inline-upload {
+  align-items: center;
+  background: #fff;
+  border: 1px solid #21865a;
+  border-radius: 7px;
+  color: #176f47;
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 13px;
+  font-weight: 700;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 10px;
+}
+
+.candidate-submit {
+  margin-top: 20px;
+}
+
+.candidate-submit p,
+.candidate-formats {
+  color: #506659;
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 0 0 10px;
+}
+
+.candidate-kyc-form {
+  margin-bottom: 20px;
+}
+
+.candidate-kyc-file {
+  align-items: flex-start;
+  background: #f4faf6;
+  border: 1px dashed #92bea4;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 16px 0;
+  overflow-wrap: anywhere;
+  padding: 16px;
+}
+
+@media (max-width: 560px) {
+  .candidate-page .candidate-state,
+  .candidate-page .candidate-blockers {
+    padding: 14px;
+  }
+
+  .candidate-state .brand-button,
+  .candidate-submit .brand-button {
+    width: 100%;
+  }
+}

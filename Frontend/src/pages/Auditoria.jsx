@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import api from "../api/client";
 import { AnalystLayout } from "../components/PortalLayouts";
+import { retornoAuditoria } from "../lib/filaAuditoria";
 import "./Auditoria.css";
 
 function formatarValor(valor) {
@@ -14,6 +15,7 @@ function formatarValor(valor) {
 
 const rotulosStatus = {
   PRONTO_AUDITORIA: "Aguardando analista", REVISAO_MANUAL: "Revisão manual",
+  DOCS_PENDENTES: "Aguardando documentos", CORRECAO_SOLICITADA: "Correção solicitada", ABANDONO: "Encerrada",
   CONCLUIDO: "Concluído", PROCESSANDO_IA: "Em processamento", REJEITADO: "Rejeitado",
   ERRO_EXTRACAO: "Erro na extração", PENDENTE: "Pendente", APTO: "Apto", NAO_APTO: "Não apto",
 };
@@ -25,16 +27,24 @@ function tomStatus(status) {
   return "warning";
 }
 
-export default function Auditoria({ onLogout }) {
+export default function Auditoria({ usuario, onLogout }) {
   const { inscricaoId } = useParams();
-  const navigate = useNavigate();
-  const location = useLocation();
   const [searchParams] = useSearchParams();
   const documentoSelecionado = searchParams.get("documento");
-  const retornoSolicitado = searchParams.get("retorno");
-  const retornoResumo = retornoSolicitado === "/dashboard" || retornoSolicitado?.startsWith("/dashboard?") ? retornoSolicitado : null;
+
+  return <AuditoriaInscricao key={JSON.stringify([inscricaoId, documentoSelecionado])}
+    usuario={usuario} onLogout={onLogout} inscricaoId={inscricaoId}
+    documentoSelecionado={documentoSelecionado} retorno={retornoAuditoria(searchParams.get("retorno"))}/>;
+}
+
+function AuditoriaInscricao({ usuario, onLogout, inscricaoId, documentoSelecionado, retorno }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const parametrosRetorno = new URLSearchParams(retorno?.split("?")[1]);
+  const rotuloRetorno = parametrosRetorno.has("resumo") ? "Voltar ao resumo"
+    : retorno?.startsWith("/dashboard") ? "Voltar ao painel" : "Voltar para a fila";
   const [dados, setDados] = useState(null);
-  const [documentoAtivo, setDocumentoAtivo] = useState(null);
+  const [documentoAtivoId, setDocumentoAtivoId] = useState(null);
   const [arquivoUrl, setArquivoUrl] = useState("");
   const [decisao, setDecisao] = useState("");
   const [justificativa, setJustificativa] = useState("");
@@ -44,12 +54,17 @@ export default function Auditoria({ onLogout }) {
   const [concluido, setConcluido] = useState(null);
   const [conferindo, setConferindo] = useState(false);
   const [erroArquivo, setErroArquivo] = useState(false);
+  const [orientacao, setOrientacao] = useState("");
+  const [devolvendo, setDevolvendo] = useState(false);
+  const documentoAtivo = dados?.documentos.find(documento => documento.id === documentoAtivoId);
+  const arquivoSelecionado = documentoAtivo?.arquivo_url;
 
   function selecionarDocumento(documento) {
-    if (documentoAtivo?.id === documento.id) return;
+    if (documentoAtivoId === documento.id) return;
     setArquivoUrl("");
     setErroArquivo(false);
-    setDocumentoAtivo(documento);
+    setOrientacao("");
+    setDocumentoAtivoId(documento.id);
   }
 
   async function conferirDocumentos() {
@@ -65,34 +80,35 @@ export default function Auditoria({ onLogout }) {
   }
 
   useEffect(() => {
-    let ativo = true;
-    api.get(`/auditoria/${inscricaoId}`)
+    const controller = new AbortController();
+    api.get(`/auditoria/${inscricaoId}`, { signal: controller.signal })
       .then(({ data }) => {
-        if (!ativo) return;
+        if (controller.signal.aborted) return;
         setDados(data);
-        setDocumentoAtivo(documentoSelecionado !== null
-          ? data.documentos.find(documento => String(documento.id) === documentoSelecionado) || null
-          : data.documentos[0] || null);
+        const documentoInicial = documentoSelecionado !== null
+          ? data.documentos.find(documento => String(documento.id) === documentoSelecionado)
+          : data.documentos[0];
+        setDocumentoAtivoId(documentoInicial?.id ?? null);
         setJustificativa(data.inscricao.parecer || "");
       })
-      .catch((error) => { if (ativo) setErro(error.response?.data?.detail || "Não foi possível carregar a auditoria."); })
-      .finally(() => { if (ativo) setCarregando(false); });
-    return () => { ativo = false; };
+      .catch((error) => { if (!controller.signal.aborted) setErro(error.response?.data?.detail || "Não foi possível carregar a auditoria."); })
+      .finally(() => { if (!controller.signal.aborted) setCarregando(false); });
+    return () => controller.abort();
   }, [inscricaoId, documentoSelecionado]);
 
   useEffect(() => {
-    if (!documentoAtivo) return undefined;
+    if (!arquivoSelecionado) return undefined;
+    const controller = new AbortController();
     let urlTemporaria = "";
-    let ativo = true;
-    api.get(documentoAtivo.arquivo_url, { responseType: "blob" })
+    api.get(arquivoSelecionado, { responseType: "blob", signal: controller.signal })
       .then(({ data }) => {
-        if (!ativo) return;
+        if (controller.signal.aborted) return;
         urlTemporaria = URL.createObjectURL(data);
         setArquivoUrl(urlTemporaria);
       })
-      .catch(() => { if (ativo) { setArquivoUrl(""); setErroArquivo(true); } });
-    return () => { ativo = false; if (urlTemporaria) URL.revokeObjectURL(urlTemporaria); };
-  }, [documentoAtivo]);
+      .catch(() => { if (!controller.signal.aborted) { setArquivoUrl(""); setErroArquivo(true); } });
+    return () => { controller.abort(); if (urlTemporaria) URL.revokeObjectURL(urlTemporaria); };
+  }, [arquivoSelecionado]);
 
   async function enviarParecer(event) {
     event.preventDefault();
@@ -100,6 +116,7 @@ export default function Auditoria({ onLogout }) {
     setSalvando(true); setErro("");
     try {
       const { data } = await api.put(`/auditoria/${inscricaoId}/parecer`, { decisao, justificativa });
+      setDados(atual => ({ ...atual, inscricao: { ...atual.inscricao, ...data } }));
       setConcluido(data);
     } catch (error) {
       setErro(error.response?.data?.detail || "Não foi possível salvar o parecer.");
@@ -108,10 +125,38 @@ export default function Auditoria({ onLogout }) {
     }
   }
 
+  async function devolverParaCorrecao(event) {
+    event.preventDefault();
+    setDevolvendo(true);
+    setErro("");
+    try {
+      const { data } = await api.post(`/inscricoes/${inscricaoId}/devolver-para-correcao`, {
+        documento_id: documentoAtivo.id,
+        justificativa: orientacao.trim(),
+      });
+      const atualizado = { ...documentoAtivo, status_processamento: "CORRECAO_SOLICITADA" };
+      setDados(atual => ({
+        ...atual,
+        inscricao: { ...atual.inscricao, ...data, inconsistencias: [] },
+        documentos: atual.documentos.map(documento => documento.id === atualizado.id ? atualizado : documento),
+      }));
+      setOrientacao("");
+    } catch (error) {
+      setErro(error.response?.data?.detail || "Não foi possível solicitar a correção.");
+    } finally {
+      setDevolvendo(false);
+    }
+  }
+
   const inconsistencias = dados?.inscricao.inconsistencias || [];
-  return <AnalystLayout onLogout={onLogout}>
+  const status = dados?.inscricao.status_funil;
+  const aguardandoCorrecao = dados?.inscricao.status_geral === "CORRECAO_SOLICITADA";
+  const podeConferir = !aguardandoCorrecao && !["CONCLUIDO", "ABANDONO"].includes(status);
+  const documentoCorrigivel = documentoAtivo?.vigente && documentoAtivo.obrigatorio
+    && ["CONCLUIDO", "REJEITADO"].includes(documentoAtivo.status_processamento);
+  return <AnalystLayout usuario={usuario} onLogout={onLogout}>
     <div className="analyst-page audit-page">
-      <button className="back-button" onClick={() => navigate(retornoResumo || "/fila-auditoria", { state: retornoResumo ? location.state : null })}><ArrowLeft size={16}/> {retornoResumo ? "Voltar ao resumo" : "Voltar para a fila"}</button>
+      <button className="back-button" onClick={() => navigate(retorno || "/fila-auditoria", { state: retorno ? location.state : null })}><ArrowLeft size={16}/> {rotuloRetorno}</button>
       <header className="audit-page-header">
         <div><p className="eyebrow">INSCRIÇÃO #{inscricaoId}</p><h1>Auditoria documental</h1><p className="muted">Confira os documentos e os dados antes de emitir o parecer.</p></div>
         {dados && <span className={`audit-badge ${tomStatus(dados.inscricao.status_funil)}`}><span/>{rotuloStatus(dados.inscricao.status_funil)}</span>}
@@ -128,7 +173,7 @@ export default function Auditoria({ onLogout }) {
 
         <section className="audit-check-card" aria-label="Conferência automática">
           <div className="audit-check-header"><div className="audit-section-title"><span className="audit-section-icon"><ScanLine size={20}/></span><div><h2>Conferência automática</h2><p>Consulte o resultado e os pontos que precisam de atenção.</p></div></div>
-            <button className="secondary-button" disabled={conferindo || salvando} onClick={conferirDocumentos}>{conferindo ? <Loader2 className="spin" size={16}/> : <ScanLine size={16}/>} {conferindo ? "Conferindo documentos..." : "Executar conferência automática"}</button>
+            {podeConferir && <button className="secondary-button" disabled={conferindo || salvando || devolvendo} onClick={conferirDocumentos}>{conferindo ? <Loader2 className="spin" size={16}/> : <ScanLine size={16}/>} {conferindo ? "Conferindo documentos..." : "Executar conferência automática"}</button>}
           </div>
           {inconsistencias.length > 0 ? <details className="audit-findings"><summary><AlertTriangle size={17}/><strong>{inconsistencias.length} {inconsistencias.length === 1 ? "ponto precisa" : "pontos precisam"} de atenção</strong><span>Ver detalhes</span><ChevronDown size={16}/></summary><ul>{inconsistencias.map((item,index) => <li key={index}>{item}</li>)}</ul></details> : <p className="audit-check-note">{dados.inscricao.parecer || "Execute a conferência para verificar os documentos enviados."}</p>}
         </section>
@@ -142,7 +187,7 @@ export default function Auditoria({ onLogout }) {
             </button>)}{dados.documentos.length === 0 && <p className="audit-empty">Nenhum documento enviado.</p>}</div>
           </aside>
           <section className="audit-split-view" aria-label="Comparação documental">
-            <article className="audit-preview-panel"><div className="audit-panel-heading"><div><span>Documento original</span><strong title={documentoAtivo?.nome_arquivo}>{documentoAtivo?.nome_arquivo || "Nenhum arquivo selecionado"}</strong></div>{arquivoUrl && <a className="audit-open-file" href={arquivoUrl} target="_blank" rel="noreferrer" aria-label="Abrir documento original em nova aba" title="Abrir original"><ExternalLink size={17}/></a>}</div>
+            <article className="audit-preview-panel"><div className="audit-panel-heading"><div><span>Documento original</span><strong title={documentoAtivo?.nome_arquivo}>{documentoAtivo?.nome_arquivo || "Nenhum arquivo selecionado"}</strong></div>{documentoAtivo && arquivoUrl && <a className="audit-open-file" href={arquivoUrl} target="_blank" rel="noreferrer" aria-label="Abrir documento original em nova aba" title="Abrir original"><ExternalLink size={17}/></a>}</div>
               <div className="audit-preview">{!documentoAtivo ? <div className="audit-preview-empty"><FileSearch size={32}/><p>Selecione um documento para conferir.</p></div> : erroArquivo ? <div className="audit-preview-empty" role="alert"><AlertTriangle size={28}/><p>Não foi possível abrir o arquivo. Selecione outro documento ou recarregue a página.</p></div> : !arquivoUrl ? <div className="audit-preview-empty" role="status"><Loader2 className="spin" size={24}/><p>Carregando documento...</p></div> : documentoAtivo.mime_type === "application/pdf" ? <object data={arquivoUrl} type="application/pdf" aria-label={documentoAtivo.nome_arquivo}><a href={arquivoUrl} target="_blank" rel="noreferrer">Abrir PDF em nova aba</a></object> : <img src={arquivoUrl} alt={documentoAtivo.nome_arquivo || "Documento enviado"}/>}</div>
             </article>
             <article className="audit-data-panel"><div className="audit-panel-heading"><div><span>Comparação de dados</span><strong>{categorias[documentoAtivo?.categoria] || documentoAtivo?.categoria || "Documento"}</strong></div>{documentoAtivo && <span className={`audit-badge ${tomStatus(documentoAtivo.status_processamento)}`}>{rotuloStatus(documentoAtivo.status_processamento)}</span>}</div>
@@ -154,14 +199,31 @@ export default function Auditoria({ onLogout }) {
           </section>
         </div>
 
-        <form className="manual-decision audit-decision-card" onSubmit={enviarParecer}>
+        {status === "PRONTO_AUDITORIA" && (
+          <details className="audit-check-card">
+            <summary>Solicitar correção ao candidato</summary>
+            <form className="audit-correction-form" onSubmit={devolverParaCorrecao}>
+              {documentoCorrigivel
+                ? <p>Comprovante selecionado: <strong>{categorias[documentoAtivo.categoria] || documentoAtivo.categoria}</strong> · {documentoAtivo.pessoa}</p>
+                : <p>Selecione na lista a versão atual de um comprovante obrigatório já processado.</p>}
+              <label htmlFor="orientacao-correcao">Orientação ao candidato</label>
+              <textarea id="orientacao-correcao" value={orientacao} onChange={event => setOrientacao(event.target.value)} rows={3} required minLength={3} maxLength={1000} />
+              <p>O candidato verá esta orientação e precisará reenviar o comprovante selecionado.</p>
+              <button className="secondary-button" disabled={!documentoCorrigivel || devolvendo || conferindo || salvando || orientacao.trim().length < 3}>
+                {devolvendo ? "Devolvendo…" : "Devolver para correção"}
+              </button>
+            </form>
+          </details>
+        )}
+        {aguardandoCorrecao && <div className="alert" role="status">Correção solicitada. Aguardando o candidato concluir o reenvio.</div>}
+        {!aguardandoCorrecao && status !== "ABANDONO" && <form className="manual-decision audit-decision-card" onSubmit={enviarParecer}>
           <div className="audit-decision-heading"><span className="audit-section-icon"><ShieldCheck size={22}/></span><div><p className="eyebrow">PARECER FINAL</p><h2>Decisão do analista</h2><p className="muted">A decisão conclui a inscrição e fica disponível para o candidato.</p></div></div>
           <div className="audit-decision-fields"><fieldset><legend>Selecione a decisão</legend><div className="decision-buttons"><button type="button" aria-pressed={decisao === "APROVAR"} className={decisao === "APROVAR" ? "selected approve" : "approve"} onClick={() => setDecisao("APROVAR")}><CheckCircle2 size={18}/> Aprovar</button><button type="button" aria-pressed={decisao === "REJEITAR"} className={decisao === "REJEITAR" ? "selected reject" : "reject"} onClick={() => setDecisao("REJEITAR")}><XCircle size={18}/> Rejeitar</button></div></fieldset>
             <label>Justificativa<textarea value={justificativa} onChange={(event) => setJustificativa(event.target.value)} placeholder="Explique os critérios considerados no parecer..." rows="4" required minLength="3"/><small>Descreva os documentos e critérios que sustentam a decisão.</small></label>
           </div>
-          <div className="audit-decision-footer"><span>{decisao ? `Decisão selecionada: ${decisao === "APROVAR" ? "aprovar" : "rejeitar"}` : "Selecione uma decisão e confira a justificativa para salvar."}</span><button className="brand-button" disabled={salvando || !decisao || justificativa.trim().length < 3}>{salvando ? <Loader2 className="spin" size={17}/> : <ShieldCheck size={17}/>} Salvar parecer</button></div>
+          <div className="audit-decision-footer"><span>{decisao ? `Decisão selecionada: ${decisao === "APROVAR" ? "aprovar" : "rejeitar"}` : "Selecione uma decisão e confira a justificativa para salvar."}</span><button className="brand-button" disabled={salvando || conferindo || devolvendo || !decisao || justificativa.trim().length < 3}>{salvando ? <Loader2 className="spin" size={17}/> : <ShieldCheck size={17}/>} Salvar parecer</button></div>
           {concluido && <div className="alert success-alert" role="status"><CheckCircle2 size={18}/><span>Parecer salvo. Resultado: <strong>{rotuloStatus(concluido.status_geral)}</strong>.</span></div>}
-        </form>
+        </form>}
       </>}
     </div>
   </AnalystLayout>;

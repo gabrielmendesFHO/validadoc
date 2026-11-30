@@ -1,14 +1,20 @@
 import json
 from datetime import datetime, timedelta
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, PositiveInt, StringConstraints
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..dependencies import exigir_jornada_minima, exigir_perfil, get_current_user
+from ..dependencies import (
+    exigir_jornada_minima, exigir_perfil, get_current_user,
+    obter_inscricao_para_alteracao, validar_alteracao_do_candidato, validar_status_funil,
+)
 from ..models import (
     AnalisesOcr,
+    DocumentoBinario,
     DocumentosEnviados,
     DocumentosSolicitados,
     Inscricoes,
@@ -21,7 +27,9 @@ from ..services.regras_negocio import auditar_inscricao
 from ..services.image_processing import preparar_para_ia_multimodal
 from ..services.gemini_service import GeminiExtractionError, extrair_dados_documento
 from ..services.historico_documental import ultimos_documentos as _ultimos_documentos
-from ..services.indicadores_dashboard import STATUS_COM_ERRO, criterio_dificuldade, documentos_vigentes
+from ..services.indicadores_dashboard import (
+    STATUS_COM_ERRO, criterio_dificuldade, documentos_vigentes, filtro_busca_inscricao,
+)
 
 router = APIRouter(prefix="/inscricoes", tags=["Inscrições"])
 
@@ -46,31 +54,53 @@ class MembroFamiliaIn(BaseModel):
     renda_declarada: float | None = None
 
 
+class CorrecaoIn(BaseModel):
+    documento_id: PositiveInt
+    justificativa: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=1000)]
+
+
+def _obter_ou_criar_inscricao(db: Session, candidato_id: int) -> Inscricoes | None:
+    consulta = (
+        db.query(Inscricoes)
+        .filter_by(candidato_id=candidato_id)
+        .order_by(Inscricoes.id.desc())
+    )
+    inscricao = consulta.first()
+    if inscricao is not None:
+        return inscricao
+
+    # As duas rotas podem iniciar a jornada ao mesmo tempo.
+    if db.get_bind().dialect.name == "sqlite":
+        # SQLite ignora FOR UPDATE. A operação sem alteração inicia a transação de escrita.
+        db.execute(update(Usuarios).where(Usuarios.id == candidato_id).values(id=Usuarios.id))
+    else:
+        db.query(Usuarios.id).filter_by(id=candidato_id).with_for_update().one()
+    # FOR UPDATE lê o estado corrente mesmo sob snapshot no MySQL.
+    inscricao = consulta.with_for_update().first()
+    if inscricao is not None:
+        return inscricao
+
+    processo = db.query(ProcessosBolsa).order_by(ProcessosBolsa.id.desc()).first()
+    if processo is None:
+        return None
+
+    nova_inscricao = Inscricoes(processo_id=processo.id, candidato_id=candidato_id, status_geral="PENDENTE")
+    db.add(nova_inscricao)
+    db.commit()
+    db.refresh(nova_inscricao)
+    return nova_inscricao
+
+
 @router.get("/minha")
 def minha_inscricao(
     db: Session = Depends(get_db),
     usuario: Usuarios = Depends(exigir_perfil("CANDIDATO")),
 ):
-    """Devolve a inscrição mais recente do candidato logado — cria uma nova
-    (no processo de bolsa mais recente) se ele ainda não tiver nenhuma."""
-    inscricao = (
-        db.query(Inscricoes)
-        .filter_by(candidato_id=usuario.id)
-        .order_by(Inscricoes.id.desc())
-        .first()
-    )
-    if inscricao is not None:
-        return {"id": inscricao.id, "processo_id": inscricao.processo_id, "status_geral": inscricao.status_geral, "status_funil": inscricao.status_funil.value}
-
-    processo = db.query(ProcessosBolsa).order_by(ProcessosBolsa.id.desc()).first()
-    if processo is None:
+    """Devolve a inscrição mais recente ou inicia a jornada no último edital."""
+    inscricao = _obter_ou_criar_inscricao(db, usuario.id)
+    if inscricao is None:
         raise HTTPException(status_code=404, detail="Nenhum processo de bolsa cadastrado ainda.")
-
-    nova_inscricao = Inscricoes(processo_id=processo.id, candidato_id=usuario.id, status_geral="PENDENTE")
-    db.add(nova_inscricao)
-    db.commit()
-    db.refresh(nova_inscricao)
-    return {"id": nova_inscricao.id, "processo_id": nova_inscricao.processo_id, "status_geral": nova_inscricao.status_geral, "status_funil": nova_inscricao.status_funil.value}
+    return {"id": inscricao.id, "processo_id": inscricao.processo_id, "status_geral": inscricao.status_geral, "status_funil": inscricao.status_funil.value}
 
 
 @router.get("/dashboard/metricas")
@@ -137,7 +167,7 @@ def minha_jornada(
     usuario: Usuarios = Depends(exigir_perfil("CANDIDATO")),
 ):
     """Resume a etapa atual e o próximo destino seguro da jornada."""
-    inscricao = db.query(Inscricoes).filter_by(candidato_id=usuario.id).order_by(Inscricoes.id.desc()).first()
+    inscricao = _obter_ou_criar_inscricao(db, usuario.id)
     if inscricao is None:
         raise HTTPException(status_code=404, detail="Nenhuma inscrição encontrada.")
     proximo_destino = {
@@ -169,9 +199,7 @@ def fila_auditoria(
         consulta = consulta.filter(Inscricoes.processo_id == processo_id)
     termo = busca.strip()
     if termo:
-        consulta = consulta.filter(
-            Inscricoes.id == int(termo) if termo.isdigit() else Usuarios.nome_completo.ilike(f"%{termo}%")
-        )
+        consulta = consulta.filter(filtro_busca_inscricao(termo, Inscricoes.id, Usuarios.nome_completo))
     total = consulta.count()
     registros = (
         consulta.order_by(Inscricoes.ultima_atividade.asc(), Inscricoes.id.asc())
@@ -210,7 +238,7 @@ def dashboard_candidatos(
     consulta = db.query(Inscricoes, Usuarios).join(Usuarios, Inscricoes.candidato_id == Usuarios.id)
     termo = busca.strip()
     if termo:
-        consulta = consulta.filter(Inscricoes.id == int(termo) if termo.isdigit() else Usuarios.nome_completo.ilike(f"%{termo}%"))
+        consulta = consulta.filter(filtro_busca_inscricao(termo, Inscricoes.id, Usuarios.nome_completo))
     if status_funil is not None:
         consulta = consulta.filter(Inscricoes.status_funil == status_funil)
     if com_dificuldade is not None:
@@ -241,9 +269,11 @@ def dashboard_candidatos(
 
 
 @router.post("/{inscricao_id}/familia/concluir")
-def concluir_familia(inscricao_id: int, db: Session = Depends(get_db), usuario: Usuarios = Depends(exigir_jornada_minima(StatusJornada.FAMILIA_PENDENTE))):
+def concluir_familia(inscricao_id: int, db: Session = Depends(get_db), usuario: Usuarios = Depends(get_current_user)):
     """Confirma a composição familiar, inclusive quando o candidato mora só."""
-    inscricao = db.get(Inscricoes, inscricao_id)
+    inscricao = obter_inscricao_para_alteracao(db, inscricao_id)
+    validar_alteracao_do_candidato(inscricao, usuario)
+    validar_status_funil(inscricao, StatusJornada.KYC_VALIDADO, usuario)
     if inscricao.status_funil not in {StatusJornada.FAMILIA_PENDENTE, StatusJornada.KYC_VALIDADO}:
         raise HTTPException(status_code=409, detail="A etapa de grupo familiar já foi concluída.")
     inscricao.status_funil = StatusJornada.DOCS_PENDENTES
@@ -253,20 +283,75 @@ def concluir_familia(inscricao_id: int, db: Session = Depends(get_db), usuario: 
 
 
 @router.post("/{inscricao_id}/documentos/concluir")
-def concluir_documentos(inscricao_id: int, db: Session = Depends(get_db), usuario: Usuarios = Depends(exigir_jornada_minima(StatusJornada.DOCS_PENDENTES))):
+def concluir_documentos(inscricao_id: int, db: Session = Depends(get_db), usuario: Usuarios = Depends(get_current_user)):
     """Envia a inscrição à fila de auditoria quando todos os obrigatórios foram aprovados."""
-    inscricao = db.get(Inscricoes, inscricao_id)
+    inscricao = obter_inscricao_para_alteracao(db, inscricao_id)
+    validar_alteracao_do_candidato(inscricao, usuario)
+    validar_status_funil(inscricao, StatusJornada.DOCS_PENDENTES, usuario)
+    if inscricao.status_funil != StatusJornada.DOCS_PENDENTES:
+        raise HTTPException(status_code=409, detail="A inscrição não está na etapa de envio de documentos.")
     obrigatorios = {s.id for s in db.query(DocumentosSolicitados).filter_by(processo_id=inscricao.processo_id).all() if s.obrigatorio}
-    pessoas = [None] + [m.id for m in db.query(MembrosFamilia).filter_by(inscricao_id=inscricao_id).all()]
+    pessoas = [None] + [
+        membro.id for membro in db.query(MembrosFamilia.id).filter_by(inscricao_id=inscricao_id).with_for_update()
+    ]
+    enviados = db.query(DocumentosEnviados).filter_by(inscricao_id=inscricao_id).with_for_update().all()
+    concluidos = {
+        (doc.membro_id, doc.solicitado_id)
+        for doc in _ultimos_documentos(enviados)
+        if doc.status_processamento == "CONCLUIDO"
+    }
     for membro_id in pessoas:
-        enviados = db.query(DocumentosEnviados).filter_by(inscricao_id=inscricao_id, membro_id=membro_id).all()
-        concluidos = {d.solicitado_id for d in _ultimos_documentos(enviados) if d.status_processamento == "CONCLUIDO"}
-        if obrigatorios - concluidos:
+        if any((membro_id, solicitado_id) not in concluidos for solicitado_id in obrigatorios):
             raise HTTPException(status_code=409, detail="Ainda existem documentos obrigatórios pendentes de validação.")
     inscricao.status_funil = StatusJornada.PRONTO_AUDITORIA
+    if inscricao.status_geral == "CORRECAO_SOLICITADA":
+        inscricao.status_geral = "PENDENTE"
+        inscricao.parecer = None
     db.add(inscricao)
     db.commit()
     return {"status_funil": inscricao.status_funil.value, "mensagem": "Documentos enviados para auditoria."}
+
+
+@router.post("/{inscricao_id}/devolver-para-correcao")
+def devolver_para_correcao(
+    inscricao_id: int,
+    dados: CorrecaoIn,
+    db: Session = Depends(get_db),
+    _usuario: Usuarios = Depends(exigir_perfil("ANALISTA", "ADMIN")),
+):
+    inscricao = obter_inscricao_para_alteracao(db, inscricao_id)
+    if inscricao.status_funil != StatusJornada.PRONTO_AUDITORIA:
+        raise HTTPException(status_code=409, detail="Só é possível solicitar correção de uma inscrição em análise.")
+    documento = db.get(DocumentosEnviados, dados.documento_id, with_for_update=True)
+    if documento is None or documento.inscricao_id != inscricao.id:
+        raise HTTPException(status_code=404, detail="Documento não encontrado nesta inscrição.")
+    vigente = (
+        db.query(DocumentosEnviados)
+        .filter_by(inscricao_id=inscricao_id, membro_id=documento.membro_id, solicitado_id=documento.solicitado_id)
+        .order_by(DocumentosEnviados.criado_em.desc(), DocumentosEnviados.id.desc())
+        .with_for_update()
+        .first()
+    )
+    if (
+        not documento.solicitado or not documento.solicitado.obrigatorio
+        or vigente != documento
+        or documento.status_processamento not in {"CONCLUIDO", "REJEITADO"}
+    ):
+        raise HTTPException(status_code=409, detail="Selecione a versão atual de um comprovante obrigatório.")
+
+    documento.status_processamento = "CORRECAO_SOLICITADA"
+    documento.mensagem_erro = dados.justificativa
+    inscricao.status_funil = StatusJornada.DOCS_PENDENTES
+    inscricao.status_geral = "CORRECAO_SOLICITADA"
+    inscricao.parecer = dados.justificativa
+    inscricao.inconsistencias = None
+    inscricao.renda_per_capita_calculada = None
+    db.commit()
+    return {
+        "status_funil": inscricao.status_funil.value,
+        "status_geral": inscricao.status_geral,
+        "parecer": inscricao.parecer,
+    }
 
 
 
@@ -284,6 +369,7 @@ async def extrair_documento_membro(
         raise HTTPException(status_code=404, detail="Inscrição não encontrada.")
     if inscricao.candidato_id != usuario.id:
         raise HTTPException(status_code=403, detail="Você não tem acesso a esta inscrição.")
+    validar_alteracao_do_candidato(inscricao, usuario)
 
     conteudo = await file.read()
     if len(conteudo) == 0:
@@ -332,6 +418,8 @@ def _gerar_checklist_para_pessoa(db, membro_id_alvo, solicitados, enviados):
         doc = ultimo_por_solicitado.get(solicitado_id)
         if doc is None:
             return "PENDENTE", None, None, None
+        if doc.status_processamento == "CORRECAO_SOLICITADA":
+            return "REJEITADO", doc.id, "erro", doc.mensagem_erro
 
         ultima_analise = (
             db.query(AnalisesOcr)
@@ -426,7 +514,7 @@ def _gerar_checklist_para_pessoa(db, membro_id_alvo, solicitados, enviados):
 def checklist_documentos(
     inscricao_id: int,
     db: Session = Depends(get_db),
-    usuario: Usuarios = Depends(exigir_jornada_minima(StatusJornada.KYC_VALIDADO)),
+    usuario: Usuarios = Depends(exigir_jornada_minima(StatusJornada.KYC_VALIDADO, somente_consulta=True)),
 ):
     inscricao = db.get(Inscricoes, inscricao_id)
     if inscricao is None:
@@ -464,21 +552,27 @@ def checklist_documentos(
     }
 
 
+def _obter_inscricao_com_familia_editavel(db: Session, inscricao_id: int, usuario: Usuarios) -> Inscricoes:
+    inscricao = obter_inscricao_para_alteracao(db, inscricao_id)
+    validar_alteracao_do_candidato(inscricao, usuario)
+    validar_status_funil(inscricao, StatusJornada.KYC_VALIDADO, usuario)
+    if usuario.perfil == "CANDIDATO" and inscricao.status_geral == "CORRECAO_SOLICITADA":
+        raise HTTPException(status_code=409, detail="A correção solicitada se aplica aos comprovantes.")
+    return inscricao
+
+
 @router.post("/{inscricao_id}/membros")
 def adicionar_membro(
     inscricao_id: int,
     membro: MembroFamiliaIn,
     db: Session = Depends(get_db),
-    usuario: Usuarios = Depends(exigir_jornada_minima(StatusJornada.KYC_VALIDADO)),
+    usuario: Usuarios = Depends(get_current_user),
 ):
-    inscricao = db.get(Inscricoes, inscricao_id)
-    if inscricao is None:
-        raise HTTPException(status_code=404, detail="Inscrição não encontrada.")
-    if usuario.perfil == "CANDIDATO" and inscricao.candidato_id != usuario.id:
-        raise HTTPException(status_code=403, detail="Você não tem acesso a esta inscrição.")
+    inscricao = _obter_inscricao_com_familia_editavel(db, inscricao_id, usuario)
 
     novo_membro = MembrosFamilia(inscricao_id=inscricao_id, **membro.model_dump())
     db.add(novo_membro)
+    inscricao.ultima_atividade = func.current_timestamp()
     db.commit()
     db.refresh(novo_membro)
     return novo_membro
@@ -490,15 +584,11 @@ def editar_membro(
     membro_id: int,
     membro_in: MembroFamiliaIn,
     db: Session = Depends(get_db),
-    usuario: Usuarios = Depends(exigir_jornada_minima(StatusJornada.KYC_VALIDADO)),
+    usuario: Usuarios = Depends(get_current_user),
 ):
-    inscricao = db.get(Inscricoes, inscricao_id)
-    if inscricao is None:
-        raise HTTPException(status_code=404, detail="Inscrição não encontrada.")
-    if usuario.perfil == "CANDIDATO" and inscricao.candidato_id != usuario.id:
-        raise HTTPException(status_code=403, detail="Você não tem acesso a esta inscrição.")
+    inscricao = _obter_inscricao_com_familia_editavel(db, inscricao_id, usuario)
         
-    membro = db.query(MembrosFamilia).filter_by(id=membro_id, inscricao_id=inscricao_id).first()
+    membro = db.query(MembrosFamilia).filter_by(id=membro_id, inscricao_id=inscricao_id).with_for_update().first()
     if not membro:
         raise HTTPException(status_code=404, detail="Membro familiar não encontrado para esta inscrição.")
 
@@ -506,6 +596,7 @@ def editar_membro(
     membro.cpf = membro_in.cpf
     membro.parentesco = membro_in.parentesco
     membro.renda_declarada = membro_in.renda_declarada
+    inscricao.ultima_atividade = func.current_timestamp()
     db.commit()
     db.refresh(membro)
     return membro
@@ -516,22 +607,22 @@ def remover_membro(
     inscricao_id: int,
     membro_id: int,
     db: Session = Depends(get_db),
-    usuario: Usuarios = Depends(exigir_jornada_minima(StatusJornada.KYC_VALIDADO)),
+    usuario: Usuarios = Depends(get_current_user),
 ):
-    inscricao = db.get(Inscricoes, inscricao_id)
-    if inscricao is None:
-        raise HTTPException(status_code=404, detail="Inscrição não encontrada.")
-    if usuario.perfil == "CANDIDATO" and inscricao.candidato_id != usuario.id:
-        raise HTTPException(status_code=403, detail="Você não tem acesso a esta inscrição.")
+    inscricao = _obter_inscricao_com_familia_editavel(db, inscricao_id, usuario)
         
-    membro = db.query(MembrosFamilia).filter_by(id=membro_id, inscricao_id=inscricao_id).first()
+    membro = db.query(MembrosFamilia).filter_by(id=membro_id, inscricao_id=inscricao_id).with_for_update().first()
     if not membro:
         raise HTTPException(status_code=404, detail="Membro familiar não encontrado para esta inscrição.")
     
-    # Remover documentos associados ao membro (ou apenas desvincular)
-    db.query(DocumentosEnviados).filter_by(membro_id=membro_id).delete()
+    documentos_do_membro = db.query(DocumentosEnviados).filter_by(inscricao_id=inscricao_id, membro_id=membro_id)
+    ids_documentos = documentos_do_membro.with_entities(DocumentosEnviados.id).statement
+    db.query(AnalisesOcr).filter(AnalisesOcr.documento_id.in_(ids_documentos)).delete(synchronize_session=False)
+    db.query(DocumentoBinario).filter(DocumentoBinario.documento_id.in_(ids_documentos)).delete(synchronize_session=False)
+    documentos_do_membro.delete(synchronize_session=False)
     
     db.delete(membro)
+    inscricao.ultima_atividade = func.current_timestamp()
     db.commit()
     return {"message": "Membro familiar removido com sucesso."}
 
@@ -540,7 +631,7 @@ def remover_membro(
 def listar_membros(
     inscricao_id: int,
     db: Session = Depends(get_db),
-    usuario: Usuarios = Depends(exigir_jornada_minima(StatusJornada.KYC_VALIDADO)),
+    usuario: Usuarios = Depends(exigir_jornada_minima(StatusJornada.KYC_VALIDADO, somente_consulta=True)),
 ):
     inscricao = db.get(Inscricoes, inscricao_id)
     if inscricao is None:
@@ -600,20 +691,22 @@ def auditar_inscricao_endpoint(
     db: Session = Depends(get_db),
     _usuario: Usuarios = Depends(exigir_perfil("ANALISTA", "ADMIN")),
 ):
-    inscricao = db.get(Inscricoes, inscricao_id)
-    if inscricao is None:
-        raise HTTPException(status_code=404, detail="Inscrição não encontrada.")
+    inscricao = obter_inscricao_para_alteracao(db, inscricao_id)
+    if inscricao.status_funil in {StatusJornada.CONCLUIDO, StatusJornada.ABANDONO}:
+        raise HTTPException(status_code=409, detail="A inscrição foi encerrada e está disponível para consulta.")
+    if inscricao.status_geral == "CORRECAO_SOLICITADA":
+        raise HTTPException(status_code=409, detail="Aguarde o candidato concluir o reenvio dos documentos.")
 
     candidato = db.get(Usuarios, inscricao.candidato_id)
     processo = db.get(ProcessosBolsa, inscricao.processo_id)
-    membros = db.query(MembrosFamilia).filter_by(inscricao_id=inscricao_id).all()
+    membros = db.query(MembrosFamilia).filter_by(inscricao_id=inscricao_id).with_for_update().all()
 
     solicitados = db.query(DocumentosSolicitados).filter_by(processo_id=inscricao.processo_id).all()
     obrigatorios = {s.id for s in solicitados if s.obrigatorio}
     solicitado_por_id = {s.id: s.nome_documento for s in solicitados}
 
     enviados = _ultimos_documentos(
-        db.query(DocumentosEnviados).filter_by(inscricao_id=inscricao_id).all()
+        db.query(DocumentosEnviados).filter_by(inscricao_id=inscricao_id).with_for_update().all()
     )
     
     # 1. Checagem de documentos obrigatórios para o Candidato
@@ -733,13 +826,12 @@ def concluir_kyc(
     usuario: Usuarios = Depends(exigir_perfil("CANDIDATO")),
 ):
     """Libera o grupo familiar após um RG ou CNH do titular ser validado."""
-    inscricao = db.get(Inscricoes, inscricao_id)
-    if inscricao is None:
-        raise HTTPException(status_code=404, detail="Inscrição não encontrada.")
-    if inscricao.candidato_id != usuario.id:
-        raise HTTPException(status_code=403, detail="Você não tem acesso a esta inscrição.")
-    if inscricao.status_funil == StatusJornada.ABANDONO:
-        raise HTTPException(status_code=403, detail="Esta inscrição foi abandonada e não pode avançar nas etapas.")
+    inscricao = obter_inscricao_para_alteracao(db, inscricao_id)
+    validar_alteracao_do_candidato(inscricao, usuario)
+    if inscricao.status_funil not in {
+        StatusJornada.PRE_CADASTRADO, StatusJornada.KYC_PENDENTE, StatusJornada.KYC_VALIDADO,
+    }:
+        raise HTTPException(status_code=409, detail="A etapa de validação de identidade já foi concluída.")
 
     identidades = (
         db.query(DocumentosEnviados)
@@ -749,6 +841,7 @@ def concluir_kyc(
             DocumentosEnviados.membro_id.is_(None),
             DocumentosSolicitados.nome_documento.in_(("RG", "CNH")),
         )
+        .with_for_update(of=DocumentosEnviados)
         .all()
     )
     if not any(doc.status_processamento == "CONCLUIDO" for doc in _ultimos_documentos(identidades)):

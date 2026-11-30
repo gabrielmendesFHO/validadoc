@@ -81,6 +81,81 @@ def test_metricas_agrupam_status_do_funil(client):
     assert dados["com_dificuldade"] == 1
 
 
+def test_fila_operacional_classifica_revisao_sem_dupla_contagem(client):
+    with TestingSession() as db:
+        db.get(Inscricoes, 2).status_geral = "REVISAO_MANUAL"
+        db.get(Inscricoes, 2).ultima_atividade = datetime(2026, 10, 5, 11)
+        db.commit()
+
+    response = client.get("/dashboard/fila")
+    assert response.status_code == 200
+    dados = response.json()
+    assert dados["contadores"] == {"PRONTAS": 0, "ATENCAO": 2, "AGUARDANDO_CANDIDATO": 1}
+    assert dados["total"] == 3
+    por_id = {item["inscricao_id"]: item for item in dados["itens"]}
+    assert [(por_id[i]["categoria"], por_id[i]["motivo"], por_id[i]["responsavel"]) for i in (1, 2, 3)] == [
+        ("AGUARDANDO_CANDIDATO", "INICIAR_INSCRICAO", "CANDIDATO"),
+        ("ATENCAO", "REVISAO_MANUAL", "ANALISTA"),
+        ("ATENCAO", "ALERTA_DIFICULDADE", "ANALISTA"),
+    ]
+    assert por_id[2]["ultima_atividade"] == "2026-10-05T11:00:00"
+    assert por_id[2]["processo"] == "Bolsa 2026"
+    assert client.get("/dashboard/fila", params={"categoria": "PRONTAS"}).json()["total"] == 0
+    assert client.get("/dashboard/estagnadas").json()["total"] == 2
+
+
+@pytest.mark.parametrize("status,motivo,categoria,responsavel", [
+    ("REJEITADO", "REENVIAR_DOCUMENTO", "AGUARDANDO_CANDIDATO", "CANDIDATO"),
+    ("ERRO_EXTRACAO", "FALHA_EXTRACAO", "ATENCAO", "ANALISTA"),
+    ("CONCLUIDO", "CONCLUIR_DOCUMENTOS", "AGUARDANDO_CANDIDATO", "CANDIDATO"),
+])
+def test_fila_operacional_indica_acao_pelo_envio_vigente(client, status, motivo, categoria, responsavel):
+    _preparar_reenvio(atual=status)
+    response = client.get("/dashboard/fila", params={"busca": "2", "categoria": categoria})
+    assert response.status_code == 200
+    assert response.json()["total"] == 1
+    linha = response.json()["itens"][0]
+    assert (linha["motivo"], linha["responsavel"]) == (motivo, responsavel)
+
+
+def test_fila_operacional_mostra_correcao_solicitada_ao_candidato(client):
+    _preparar_reenvio(atual="ERRO_EXTRACAO")
+    with TestingSession() as db:
+        db.get(Inscricoes, 2).status_geral = "CORRECAO_SOLICITADA"
+        db.commit()
+
+    resposta = client.get("/dashboard/fila", params={"busca": "2", "categoria": "AGUARDANDO_CANDIDATO"})
+    assert resposta.status_code == 200
+    assert [linha["motivo"] for linha in resposta.json()["itens"]] == ["CORRIGIR_DOCUMENTOS"]
+
+
+def test_fila_operacional_filtra_edital_busca_categoria_e_pagina(client):
+    with TestingSession() as db:
+        db.add(ProcessosBolsa(id=2, nome="Bolsa 2027", data_inicio=date(2027, 1, 1), data_fim=date(2027, 12, 31)))
+        db.add_all([
+            Inscricoes(id=4, processo_id=2, candidato_id=2, status_funil=StatusJornada.PRONTO_AUDITORIA),
+            Inscricoes(id=5, processo_id=2, candidato_id=3, status_funil=StatusJornada.ABANDONO, alertas_dificuldade=1),
+            Inscricoes(id=6, processo_id=2, candidato_id=4, status_funil=StatusJornada.CONCLUIDO, status_geral="REVISAO_MANUAL"),
+            Inscricoes(id=7, processo_id=2, candidato_id=3, status_funil=StatusJornada.PRONTO_AUDITORIA),
+        ])
+        db.commit()
+
+    params = {"processo_id": 2, "categoria": "PRONTAS", "pagina": 2, "por_pagina": 1}
+    response = client.get("/dashboard/fila", params=params)
+    assert response.status_code == 200
+    dados = response.json()
+    assert dados["total"] == 2
+    assert dados["contadores"] == {"PRONTAS": 2, "ATENCAO": 0, "AGUARDANDO_CANDIDATO": 0}
+    assert dados["editais"] == [{"id": 1, "nome": "Bolsa 2026"}, {"id": 2, "nome": "Bolsa 2027"}]
+    assert [item["inscricao_id"] for item in dados["itens"]] == [7]
+    assert dados["itens"][0]["motivo"] == "ANALISAR_DOCUMENTOS"
+    params.update(busca="Bru", pagina=1)
+    dados = client.get("/dashboard/fila", params=params).json()
+    assert dados["total"] == 1
+    assert dados["contadores"]["PRONTAS"] == 2
+    assert [item["inscricao_id"] for item in dados["itens"]] == [7]
+
+
 @pytest.mark.parametrize("atual,esperados", [("CONCLUIDO", [3]), ("REJEITADO", [2, 3]), ("ERRO_EXTRACAO", [2, 3])])
 @pytest.mark.parametrize("membro_id", [None, 1])
 def test_dashboard_dificuldade_considera_somente_envio_vigente(client, atual, esperados, membro_id):
@@ -107,6 +182,16 @@ def test_dashboard_filtra_antes_de_paginar_e_combina_busca_etapa(client):
     assert dados["total"] == 1
     assert dados["itens"][0]["inscricao_id"] == 2
     assert dados["itens"][0]["documentos_com_erro"] == 1
+
+
+@pytest.mark.parametrize("rota", [
+    "/dashboard/fila", "/dashboard/estagnadas", "/inscricoes/auditoria/fila", "/inscricoes/dashboard/candidatos",
+])
+@pytest.mark.parametrize("termo", ["²", "999999999999999999999999999999"])
+def test_busca_operacional_aceita_texto_copiado(client, rota, termo):
+    resposta = client.get(rota, params={"busca": termo})
+    assert resposta.status_code == 200
+    assert resposta.json()["total"] == 0
 
 
 def test_dashboard_desempata_envio_pelo_id_sem_confundir_titular_e_familiar(client):
@@ -360,6 +445,7 @@ def test_conclusao_aceita_reenvio_corrigido_sem_apagar_historico(client, membro_
 def test_kyc_aceita_cnh_atual_aprovada_quando_rg_atual_foi_rejeitado(client):
     _preparar_reenvio(antigo="CONCLUIDO", atual="REJEITADO")
     with TestingSession() as db:
+        db.get(Inscricoes, 2).status_funil = StatusJornada.KYC_PENDENTE
         db.add(DocumentosSolicitados(id=2, processo_id=1, nome_documento="CNH", obrigatorio=0))
         db.add(DocumentosEnviados(id=3, inscricao_id=2, solicitado_id=2, status_processamento="CONCLUIDO"))
         db.commit()

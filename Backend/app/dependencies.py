@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from .db import get_db
 from .models import Inscricoes, StatusJornada, Usuarios
-from .security import decodificar_access_token
+from .security import decodificar_access_token, vinculo_access_token_valido
 
 _oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
@@ -41,7 +41,7 @@ def get_current_user(token: str = Depends(_oauth2_scheme), db: Session = Depends
         usuario = db.get(Usuarios, int(usuario_id))
     except (TypeError, ValueError):
         raise credenciais_invalidas
-    if usuario is None:
+    if usuario is None or not vinculo_access_token_valido(payload, usuario.senha_hash):
         raise credenciais_invalidas
 
     return usuario
@@ -61,12 +61,35 @@ def exigir_perfil(*perfis_permitidos: str):
     return _checar
 
 
-def validar_status_funil(inscricao: Inscricoes, status_minimo: StatusJornada, usuario: Usuarios):
+def obter_inscricao_para_alteracao(db: Session, inscricao_id: int) -> Inscricoes:
+    """Serializa mudanças que dependem do estado atual da inscrição."""
+    inscricao = db.get(Inscricoes, inscricao_id, with_for_update=True, populate_existing=True)
+    if inscricao is None:
+        raise HTTPException(status_code=404, detail="Inscrição não encontrada.")
+    return inscricao
+
+
+def validar_alteracao_do_candidato(inscricao: Inscricoes, usuario: Usuarios):
+    if usuario.perfil != "CANDIDATO":
+        return
+    if inscricao.candidato_id != usuario.id:
+        raise HTTPException(status_code=403, detail="Você não tem acesso a esta inscrição.")
+    if inscricao.status_funil == StatusJornada.ABANDONO:
+        raise HTTPException(status_code=403, detail="Esta inscrição foi abandonada e não pode ser alterada.")
+    if inscricao.status_funil == StatusJornada.CONCLUIDO:
+        raise HTTPException(status_code=409, detail="O resultado final já foi publicado. Sua inscrição está disponível para consulta.")
+    if inscricao.status_funil == StatusJornada.PRONTO_AUDITORIA:
+        raise HTTPException(status_code=409, detail="A inscrição está em análise. Aguarde a orientação da equipe.")
+
+
+def validar_status_funil(
+    inscricao: Inscricoes, status_minimo: StatusJornada, usuario: Usuarios, *, somente_consulta: bool = False,
+):
     """Valida se o status_funil da inscrição atinge o nível mínimo exigido para o candidato."""
     if usuario.perfil in {"ANALISTA", "ADMIN"}:
         return
 
-    if inscricao.status_funil == StatusJornada.ABANDONO:
+    if inscricao.status_funil == StatusJornada.ABANDONO and not somente_consulta:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Esta inscrição foi abandonada e não pode avançar nas etapas.",
@@ -86,7 +109,7 @@ def validar_status_funil(inscricao: Inscricoes, status_minimo: StatusJornada, us
         )
 
 
-def exigir_jornada_minima(status_minimo: StatusJornada):
+def exigir_jornada_minima(status_minimo: StatusJornada, *, somente_consulta: bool = False):
     """Bloqueia o CANDIDATO de acessar a rota caso seu status_funil seja inferior ao mínimo exigido.
 
     Analistas e ADMINs sempre passam (supervisão).
@@ -113,7 +136,7 @@ def exigir_jornada_minima(status_minimo: StatusJornada):
         if inscricao.candidato_id != usuario.id:
             raise HTTPException(status_code=403, detail="Você não tem acesso a esta inscrição.")
 
-        validar_status_funil(inscricao, status_minimo, usuario)
+        validar_status_funil(inscricao, status_minimo, usuario, somente_consulta=somente_consulta)
         return usuario
 
     return _checar

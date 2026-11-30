@@ -2,10 +2,11 @@ import { AlertTriangle, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Fi
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import api from "../api/client";
+import { destinoAuditoria } from "../lib/filaAuditoria";
 import "./DashboardDrawer.css";
 
 const CATEGORIAS = { RG: "RG · Frente", RG_VERSO: "RG · Verso", CNH: "CNH", RESIDENCIA: "Comprovante de residência", HOLERITE: "Holerite", OUTRO: "Outro documento" };
-const STATUS_DOCUMENTOS = { CONCLUIDO: "Validado", ATENCAO: "Possível divergência", REJEITADO: "Recusado", ERRO_EXTRACAO: "Falha na leitura", PROCESSANDO_IA: "Em análise", PENDENTE: "Pendente" };
+const STATUS_DOCUMENTOS = { CONCLUIDO: "Validado", ATENCAO: "Possível divergência", REJEITADO: "Recusado", ERRO_EXTRACAO: "Falha na leitura", PROCESSANDO_IA: "Em análise", CORRECAO_SOLICITADA: "Correção solicitada", PENDENTE: "Pendente" };
 
 function statusDocumento(documento) {
   return documento.status === "CONCLUIDO" && documento.status_auditoria === "POSSIVEL_DIVERGENCIA" ? "ATENCAO" : documento.status;
@@ -17,7 +18,7 @@ function tomDocumento(status) {
   return "warning";
 }
 
-function ResumoInscricao({ inscricaoId, retorno, busca }) {
+function ResumoInscricao({ inscricaoId, retorno, estadoRetorno }) {
   const [consulta, setConsulta] = useState({ status: "loading" });
   const [tentativa, setTentativa] = useState(0);
   useEffect(() => {
@@ -36,7 +37,7 @@ function ResumoInscricao({ inscricaoId, retorno, busca }) {
   const erros = documentos.filter(documento => documento.status === "ERRO_EXTRACAO").length;
   const faltantes = documentos.filter(documento => documento.obrigatorio && !documento.id).length;
   const divergencias = documentos.filter(documento => statusDocumento(documento) === "ATENCAO").length;
-  const auditoriaUrl = `/auditoria/${inscricaoId}?retorno=${encodeURIComponent(retorno)}`;
+  const auditoriaUrl = destinoAuditoria(inscricaoId, retorno);
 
   return <div className="drill-summary">
     <div className="drill-summary-counts" aria-label="Situação dos documentos">
@@ -55,11 +56,11 @@ function ResumoInscricao({ inscricaoId, retorno, busca }) {
         return <li key={documento.solicitado_id} className={`drill-document ${problema ? "has-issue" : ""}`}>
           <div className="drill-document-heading"><FileText size={17}/><strong>{categoria}</strong><span className={`drill-badge ${tomDocumento(status)}`}>{!documento.id ? "Não enviado" : STATUS_DOCUMENTOS[status] || status}</span></div>
           <p>{documento.motivo || (problema ? "Motivo não informado." : !documento.id ? (documento.obrigatorio ? "Envio obrigatório pendente." : "Envio opcional.") : documento.status === "CONCLUIDO" ? "Documento validado." : "Aguarde a conclusão da análise.")}</p>
-          {documento.id && <Link className="drill-document-link" to={`${auditoriaUrl}&documento=${documento.id}`} state={{ resumoBusca: busca }} aria-label={`Abrir ${categoria} de ${pessoa.nome}`}>Abrir documento <ArrowUpRight size={14}/></Link>}
+          {documento.id && <Link className="drill-document-link" to={`${auditoriaUrl}&documento=${documento.id}`} state={estadoRetorno} aria-label={`Abrir ${categoria} de ${pessoa.nome}`}>Abrir documento <ArrowUpRight size={14}/></Link>}
         </li>;
       })}</ul>}
     </section>)}
-    <Link className="drill-audit-link" to={auditoriaUrl} state={{ resumoBusca: busca }}>Analisar inscrição completa <ArrowUpRight size={16}/></Link>
+    <Link className="drill-audit-link" to={auditoriaUrl} state={estadoRetorno}>Analisar inscrição completa <ArrowUpRight size={16}/></Link>
   </div>;
 }
 
@@ -73,9 +74,11 @@ export default function DashboardDrawer({ selecao, rotulosStatus, onClose }) {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const filtroInicialRef = useRef(params.get("resumo"));
+  const inscricaoInicialRef = useRef(params.get("inscricao"));
   const focoInicialRef = useRef(null);
   // O texto pesquisado fica no histórico privado da aba, fora do endereço.
-  const busca = typeof location.state?.resumoBusca === "string" ? location.state.resumoBusca.slice(0, 100) : "";
+  const [busca, setBusca] = useState(() =>
+    typeof location.state?.resumoBusca === "string" ? location.state.resumoBusca.slice(0, 100) : "");
   const pagina = numeroPositivo(params.get("resumo_pagina"));
   const expandida = params.get("inscricao");
   const [tentativa, setTentativa] = useState(0);
@@ -84,10 +87,12 @@ export default function DashboardDrawer({ selecao, rotulosStatus, onClose }) {
   const dados = consulta?.chave === chave && consulta.status === "success" ? consulta.data : null;
   const erro = consulta?.chave === chave && consulta.status === "error" ? consulta.error : null;
   const carregando = !dados && !erro;
-  const retornoParams = new URLSearchParams({ resumo: params.get("resumo") });
+  const retornoParams = new URLSearchParams(params);
+  for (const campo of ["resumo_busca", "resumo_pagina", "inscricao"]) retornoParams.delete(campo);
   if (pagina > 1) retornoParams.set("resumo_pagina", String(pagina));
   if (expandida && /^\d+$/.test(expandida)) retornoParams.set("inscricao", expandida);
-  const retorno = `/dashboard?${retornoParams.toString()}`;
+  const retorno = `${location.pathname}?${retornoParams}`;
+  const estadoRetorno = { ...location.state, resumoBusca: busca };
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -95,13 +100,17 @@ export default function DashboardDrawer({ selecao, rotulosStatus, onClose }) {
     if (focoInicialRef.current === null) focoInicialRef.current = { elemento: document.activeElement };
     const focoAnterior = focoInicialRef.current.elemento;
     const filtroInicial = filtroInicialRef.current;
+    const inscricaoInicial = inscricaoInicialRef.current;
     dialog.showModal();
     document.body.style.overflow = "hidden";
     return () => {
       dialog.close();
       document.body.style.overflow = overflowAnterior;
+      const resumoFila = /^\d+$/.test(inscricaoInicial ?? "")
+        ? document.querySelector(`[data-fila-resumo-id="${inscricaoInicial}"]`)
+        : null;
       const destino = focoAnterior !== document.body && focoAnterior?.isConnected && !dialog.contains(focoAnterior) ? focoAnterior
-        : document.querySelector(`[data-resumo="${filtroInicial}"]`) || document.querySelector(".bi-kpi");
+        : resumoFila || document.querySelector(`[data-resumo="${filtroInicial}"]`) || document.querySelector(".bi-kpi, .fila-busca input");
       if (destino?.isConnected) destino.focus({ preventScroll: true });
     };
   }, []);
@@ -120,6 +129,7 @@ export default function DashboardDrawer({ selecao, rotulosStatus, onClose }) {
 
   function atualizar(alteracoes) {
     const novaBusca = Object.hasOwn(alteracoes, "resumo_busca") ? alteracoes.resumo_busca || "" : busca;
+    setBusca(novaBusca);
     setParams(anteriores => {
       const proximos = new URLSearchParams(anteriores);
       proximos.delete("resumo_busca");
@@ -129,7 +139,7 @@ export default function DashboardDrawer({ selecao, rotulosStatus, onClose }) {
         else proximos.set(campo, String(valor));
       }
       return proximos;
-    }, { replace: true, state: { resumoBusca: novaBusca } });
+    }, { replace: true, state: { ...location.state, resumoBusca: novaBusca } });
   }
 
   const inicio = dados?.itens.length ? (pagina - 1) * dados.por_pagina + 1 : 0;
@@ -146,10 +156,10 @@ export default function DashboardDrawer({ selecao, rotulosStatus, onClose }) {
           <button type="button" className="drill-enrollment-toggle" aria-label={`Ver resumo de ${item.candidato}`} aria-expanded={aberta} aria-controls={`resumo-inscricao-${item.inscricao_id}`} onClick={() => atualizar({ inscricao: aberta ? null : item.inscricao_id })}>
             <span className="drill-enrollment-copy"><small>INSCRIÇÃO #{item.inscricao_id}</small><strong>{item.candidato}</strong><span>{rotulosStatus[item.status_funil] || item.status_funil}</span></span><span className={`drill-badge ${item.com_dificuldade ? "danger" : "neutral"}`}>{item.com_dificuldade ? "Requer atenção" : "Sem alertas"}</span><ChevronDown className={aberta ? "is-expanded" : ""} size={19}/>
           </button>
-          {aberta && <div id={`resumo-inscricao-${item.inscricao_id}`}><ResumoInscricao inscricaoId={item.inscricao_id} retorno={retorno} busca={busca}/></div>}
+          {aberta && <div id={`resumo-inscricao-${item.inscricao_id}`}><ResumoInscricao inscricaoId={item.inscricao_id} retorno={retorno} estadoRetorno={estadoRetorno}/></div>}
         </li>;
       })}</ul>}
     </div>
-    {dados && <footer className="drill-pagination"><span>{inicio}–{fim} de {dados.total}</span><div><button type="button" aria-label="Página anterior do resumo" disabled={pagina === 1} onClick={() => atualizar({ resumo_pagina: pagina - 1, inscricao: null })}><ChevronLeft size={17}/></button><span>Página {pagina}</span><button type="button" aria-label="Próxima página do resumo" disabled={fim >= dados.total} onClick={() => atualizar({ resumo_pagina: pagina + 1, inscricao: null })}><ChevronRight size={17}/></button></div></footer>}
+    {dados && <footer className="drill-pagination"><span>{inicio}–{fim} de {dados.total}</span><div><button type="button" aria-label="Página anterior do resumo" disabled={pagina === 1} onClick={() => atualizar({ resumo_pagina: pagina - 1, inscricao: null })}><ChevronLeft size={17}/></button><span>Página {pagina}</span><button type="button" aria-label="Próxima página do resumo" disabled={!dados.itens.length || fim >= dados.total} onClick={() => atualizar({ resumo_pagina: pagina + 1, inscricao: null })}><ChevronRight size={17}/></button></div></footer>}
   </dialog>;
 }

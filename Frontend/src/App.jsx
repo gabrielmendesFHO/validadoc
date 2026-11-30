@@ -1,7 +1,9 @@
 import "./App.css";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from "react-router-dom";
 import { useState } from "react";
 import Login from "./pages/Login";
+import { RecuperarSenha, RedefinirSenha } from "./pages/RecuperacaoSenha";
+import { caminhoLogin, destinoSeguro, lerUsuario, limparSessao, paginaInicial } from "./api/session";
 import Dashboard from "./pages/Dashboard";
 import Auditoria from "./pages/Auditoria";
 import PreCadastro from "./pages/PreCadastro";
@@ -11,30 +13,19 @@ import Acompanhamento from "./pages/Acompanhamento";
 import FilaAuditoria from "./pages/FilaAuditoria";
 import DetalheInscricao from "./pages/DetalheInscricao";
 
-function RotaProtegida({ children }) {
+function RotaProtegida({ usuario }) {
+  const localizacao = useLocation();
   const token = localStorage.getItem("access_token");
-  return token ? children : <Navigate to="/login" replace />;
-}
-
-function RotaAdmin({ children }) {
-  const token = localStorage.getItem("access_token");
-  const usuario = JSON.parse(localStorage.getItem("usuario") || "null");
-  if (!token) return <Navigate to="/login" replace />;
-  if (usuario?.perfil !== "ADMIN") return <Navigate to="/dashboard" replace />;
-  return children;
-}
-
-function usuarioAtual() {
-  return JSON.parse(localStorage.getItem("usuario") || "null");
-}
-
-function limparSessao() {
-  localStorage.removeItem("access_token");
-  localStorage.removeItem("usuario");
+  if (!token || !usuario) return <Navigate to={caminhoLogin(localizacao)} replace />;
+  if (!destinoSeguro(localizacao.pathname, usuario.perfil)) {
+    return <Navigate to={paginaInicial(usuario.perfil)} replace />;
+  }
+  return <Outlet />;
 }
 
 export default function App() {
-  const [usuario, setUsuario] = useState(usuarioAtual);
+  const [usuario, setUsuario] = useState(lerUsuario);
+  const inicio = localStorage.getItem("access_token") ? paginaInicial(usuario?.perfil) : "/login";
 
   function logout() {
     limparSessao();
@@ -49,30 +40,20 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<Login onLogin={concluirLogin} />} />
-        <Route
-          path="/dashboard"
-          element={
-            <RotaProtegida>
-              <Dashboard usuario={usuario} onLogout={logout} />
-            </RotaProtegida>
-          }
-        />
-        <Route path="/upload" element={<Navigate to="/dashboard" replace />} />
-        <Route path="/kyc" element={<RotaProtegida><KYC onLogout={logout} /></RotaProtegida>} />
-        <Route path="/acompanhamento" element={<RotaProtegida><Acompanhamento onLogout={logout} /></RotaProtegida>} />
-        <Route path="/familia" element={<RotaProtegida><Familia usuario={usuario} onLogout={logout} /></RotaProtegida>} />
-        <Route path="/auditoria/:inscricaoId" element={<RotaProtegida><Auditoria usuario={usuario} onLogout={logout} /></RotaProtegida>} />
-        <Route path="/fila-auditoria" element={<RotaProtegida><FilaAuditoria onLogout={logout} /></RotaProtegida>} />
-        <Route path="/detalhe/:inscricaoId" element={<RotaProtegida><DetalheInscricao onLogout={logout} /></RotaProtegida>} />
-        <Route
-          path="/pre-cadastro"
-          element={
-            <RotaAdmin>
-          <PreCadastro onLogout={logout} />
-            </RotaAdmin>
-          }
-        />
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="/recuperar-senha" element={<RecuperarSenha />} />
+        <Route path="/redefinir-senha" element={<RedefinirSenha />} />
+        <Route element={<RotaProtegida usuario={usuario} />}>
+          <Route path="/dashboard" element={<Dashboard usuario={usuario} onLogout={logout} />} />
+          <Route path="/upload" element={<Navigate to="/dashboard" replace />} />
+          <Route path="/kyc" element={<KYC onLogout={logout} />} />
+          <Route path="/acompanhamento" element={<Acompanhamento onLogout={logout} />} />
+          <Route path="/familia" element={<Familia usuario={usuario} onLogout={logout} />} />
+          <Route path="/auditoria/:inscricaoId" element={<Auditoria usuario={usuario} onLogout={logout} />} />
+          <Route path="/fila-auditoria" element={<FilaAuditoria onLogout={logout} />} />
+          <Route path="/detalhe/:inscricaoId" element={<DetalheInscricao onLogout={logout} />} />
+          <Route path="/pre-cadastro" element={<PreCadastro onLogout={logout} />} />
+        </Route>
+        <Route path="*" element={<Navigate to={inicio} replace />} />
       </Routes>
     </BrowserRouter>
   );

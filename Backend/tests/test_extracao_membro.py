@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException, UploadFile
+from app.models import StatusJornada
 
 # Importar a rota não deve inicializar/refletir o banco durante um teste unitário.
 db_fake = types.ModuleType("app.db")
@@ -29,8 +30,8 @@ def upload(nome="documento.jpg", conteudo=b"imagem"):
 
 @pytest.mark.asyncio
 async def test_extrai_identidade_de_familiar_com_tipo_e_cpf(monkeypatch):
-    inscricao = SimpleNamespace(id=10, candidato_id=7)
-    usuario = SimpleNamespace(id=7)
+    inscricao = SimpleNamespace(id=10, candidato_id=7, status_funil=StatusJornada.FAMILIA_PENDENTE)
+    usuario = SimpleNamespace(id=7, perfil="CANDIDATO")
     chamadas = []
 
     monkeypatch.setattr(
@@ -59,8 +60,8 @@ async def test_extrai_identidade_de_familiar_com_tipo_e_cpf(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_extracao_rejeita_arquivo_vazio():
-    inscricao = SimpleNamespace(id=10, candidato_id=7)
-    usuario = SimpleNamespace(id=7)
+    inscricao = SimpleNamespace(id=10, candidato_id=7, status_funil=StatusJornada.FAMILIA_PENDENTE)
+    usuario = SimpleNamespace(id=7, perfil="CANDIDATO")
 
     with pytest.raises(HTTPException) as erro:
         await inscricoes_router.extrair_documento_membro(

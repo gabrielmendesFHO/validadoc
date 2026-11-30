@@ -1,28 +1,28 @@
 import { useEffect, useState } from "react";
 import { Check, FileText } from "lucide-react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { AnalystLayout } from "../components/PortalLayouts";
 import api from "../api/client";
 
 export default function DetalheInscricao({ onLogout }) {
   const { inscricaoId } = useParams();
+
+  return <Detalhe key={inscricaoId} inscricaoId={inscricaoId} onLogout={onLogout} />;
+}
+
+function Detalhe({ inscricaoId, onLogout }) {
   const [activeTab, setActiveTab] = useState("dados");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    async function fetchDetalhes() {
-      try {
-        const response = await api.get(`/inscricoes/${inscricaoId}/detalhe`);
-        setData(response.data);
-      } catch {
-        setError("Não foi possível carregar os detalhes.");
-      } finally {
-        setLoading(false);
-      }
-    }
-    fetchDetalhes();
+    const controller = new AbortController();
+    api.get(`/inscricoes/${inscricaoId}/detalhe`, { signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted) setData(data); })
+      .catch(() => { if (!controller.signal.aborted) setError("Não foi possível carregar os detalhes."); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
   }, [inscricaoId]);
 
   if (loading) return <AnalystLayout onLogout={onLogout}><div className="analyst-page"><p>Carregando...</p></div></AnalystLayout>;
@@ -30,9 +30,9 @@ export default function DetalheInscricao({ onLogout }) {
 
   const { inscricao, candidato, processo, membros, documentos_enviados } = data;
 
-  const steps = ["PRE_CADASTRADO", "KYC_PENDENTE", "FAMILIA_PENDENTE", "DOCS_PENDENTES", "PRONTO_AUDITORIA", "CONCLUIDO"];
+  const steps = { PRE_CADASTRADO: 0, KYC_PENDENTE: 1, KYC_VALIDADO: 2, FAMILIA_PENDENTE: 2, DOCS_PENDENTES: 3, PRONTO_AUDITORIA: 4, CONCLUIDO: 5 };
   const stepLabels = ["Pré-cadastro", "KYC", "Família", "Documentos", "Auditoria"];
-  const currentStepIndex = steps.indexOf(inscricao.status_funil);
+  const currentStepIndex = steps[inscricao.status_funil] ?? -1;
 
   return (
     <AnalystLayout onLogout={onLogout}>
@@ -83,7 +83,7 @@ export default function DetalheInscricao({ onLogout }) {
                 <br />
                 <h3>Dados da Inscrição</h3>
                 <p><strong>Edital:</strong> {processo.edital}</p>
-                <p><strong>Renda Per Capita Calculada:</strong> {inscricao.renda_per_capita_calculada ? `R$ ${inscricao.renda_per_capita_calculada}` : "N/A"}</p>
+                <p><strong>Renda Per Capita Calculada:</strong> {inscricao.renda_per_capita_calculada != null ? `R$ ${inscricao.renda_per_capita_calculada}` : "N/A"}</p>
                 <p><strong>Parecer:</strong> {inscricao.parecer || "Nenhum"}</p>
               </div>
             )}
@@ -118,7 +118,7 @@ export default function DetalheInscricao({ onLogout }) {
                   </ul>
                 )}
                 <br />
-                <button className="brand-button"><FileText size={17} style={{ marginRight: "8px" }} /> Ver todos os documentos</button>
+                <Link className="brand-button" to={`/auditoria/${inscricao.id}`}><FileText size={17} style={{ marginRight: "8px" }} /> Ver todos os documentos</Link>
               </div>
             )}
 
@@ -127,7 +127,7 @@ export default function DetalheInscricao({ onLogout }) {
                 <h3>Jornada do Candidato</h3>
                 <div className="horizontal-steps" style={{ marginTop: "20px" }}>
                   {stepLabels.map((etapa, i) => {
-                    const isComplete = i < currentStepIndex || currentStepIndex === -1;
+                    const isComplete = i < currentStepIndex;
                     const isCurrent = i === currentStepIndex;
                     return (
                       <div className={isComplete ? "complete" : (isCurrent ? "current" : "")} key={etapa}>

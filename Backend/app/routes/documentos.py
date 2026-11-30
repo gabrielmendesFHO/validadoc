@@ -1,13 +1,17 @@
 import json
 import mimetypes
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError, OperationalError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager
 
 from ..db import SessionLocal, get_db
-from ..dependencies import get_current_user, validar_status_funil
+from ..dependencies import (
+    get_current_user, obter_inscricao_para_alteracao, validar_alteracao_do_candidato,
+)
 from ..models import (
     AnalisesOcr,
     DocumentoBinario,
@@ -76,6 +80,7 @@ def _processar_ia_em_background(
         # Chamada à IA
         dados_extraidos = extrair_dados_documento(conteudo_para_ia, mime_para_ia, nome_documento)
 
+        inscricao = obter_inscricao_para_alteracao(db, inscricao_id)
         documento = db.get(DocumentosEnviados, documento_id)
         if documento is None:
             return
@@ -113,7 +118,9 @@ def _processar_ia_em_background(
                 identidade_vigente = any(d.id == documento_id for d in ultimos_documentos(envios))
 
             # Autopreenchimento de nome e CPF do candidato a partir do RG/CNH
-            if identidade_vigente and candidato:
+            if identidade_vigente and candidato and inscricao.status_funil not in {
+                StatusJornada.PRONTO_AUDITORIA, StatusJornada.CONCLUIDO, StatusJornada.ABANDONO,
+            }:
                 nome_extraido = dados_extraidos.get("nome")
                 cpf_extraido = dados_extraidos.get("cpf")
                 if nome_extraido and (
@@ -126,11 +133,8 @@ def _processar_ia_em_background(
 
             # A validação do documento de identidade conclui o KYC e libera
             # imediatamente o cadastro do grupo familiar.
-            if identidade_vigente:
-                inscricao = db.get(Inscricoes, inscricao_id)
-                if inscricao and inscricao.status_funil == StatusJornada.KYC_PENDENTE:
-                    inscricao.status_funil = StatusJornada.FAMILIA_PENDENTE
-                    db.add(inscricao)
+            if identidade_vigente and inscricao.status_funil == StatusJornada.KYC_PENDENTE:
+                inscricao.status_funil = StatusJornada.FAMILIA_PENDENTE
 
             analise = AnalisesOcr(
                 documento_id=documento_id,
@@ -197,18 +201,24 @@ async def upload_documento(
     if not file.filename.lower().endswith(EXTENSOES_PERMITIDAS):
         raise HTTPException(status_code=400, detail="Formato de arquivo não suportado.")
 
-    inscricao = db.get(Inscricoes, inscricao_id)
-    if inscricao is None:
-        raise HTTPException(status_code=404, detail="Inscrição não encontrada.")
-    if usuario.perfil == "CANDIDATO" and inscricao.candidato_id != usuario.id:
-        raise HTTPException(status_code=403, detail="Você não tem acesso a esta inscrição.")
+    conteudo_original = await file.read(TAMANHO_MAXIMO_DOCUMENTO + 1)
+    if not conteudo_original:
+        raise HTTPException(status_code=400, detail="Arquivo vazio.")
+    if len(conteudo_original) > TAMANHO_MAXIMO_DOCUMENTO:
+        raise HTTPException(
+            status_code=413,
+            detail="Arquivo muito grande. O tamanho máximo permitido é 15 MB.",
+        )
+
+    inscricao = obter_inscricao_para_alteracao(db, inscricao_id)
+    validar_alteracao_do_candidato(inscricao, usuario)
 
     solicitado = db.get(DocumentosSolicitados, solicitado_id)
     if solicitado is None or solicitado.processo_id != inscricao.processo_id:
         raise HTTPException(status_code=400, detail="solicitado_id inválido para esta inscrição.")
 
     if membro_id is not None:
-        membro = db.get(MembrosFamilia, membro_id)
+        membro = db.get(MembrosFamilia, membro_id, with_for_update=True)
         if membro is None or membro.inscricao_id != inscricao_id:
             raise HTTPException(status_code=400, detail="membro_id inválido para esta inscrição.")
 
@@ -221,20 +231,13 @@ async def upload_documento(
         if membro_id is not None or solicitado.nome_documento not in {"RG", "RG_VERSO", "CNH"}:
             raise HTTPException(status_code=403, detail="Conclua a validação de identidade (KYC) antes de enviar outros documentos.")
 
-    conteudo_original = await file.read()
-    if not conteudo_original:
-        raise HTTPException(status_code=400, detail="Arquivo vazio.")
-    if len(conteudo_original) > TAMANHO_MAXIMO_DOCUMENTO:
-        raise HTTPException(
-            status_code=413,
-            detail="Arquivo muito grande. O tamanho máximo permitido é 15 MB.",
-        )
-
     # Anti-Fraude: bloquear arquivo byte-a-byte idêntico a outro já enviado nesta inscrição
     outros_binarios = (
         db.query(DocumentoBinario)
         .join(DocumentosEnviados)
         .filter(DocumentosEnviados.inscricao_id == inscricao_id)
+        .options(contains_eager(DocumentoBinario.documento))
+        .with_for_update()
         .all()
     )
     for outro in outros_binarios:
@@ -265,6 +268,7 @@ async def upload_documento(
 
     # Salvar no banco com status PROCESSANDO_IA e retornar imediatamente
     try:
+        inscricao.ultima_atividade = func.current_timestamp()
         novo_documento = DocumentosEnviados(
             inscricao_id=inscricao_id,
             solicitado_id=solicitado_id,
@@ -354,16 +358,19 @@ def status_documento(
     )
 
     nivel_alerta = None
+    correcao_solicitada = documento.status_processamento == "CORRECAO_SOLICITADA"
     if documento.status_processamento == "CONCLUIDO":
         nivel_alerta = "aviso" if ultima_analise and ultima_analise.status_auditoria == "POSSIVEL_DIVERGENCIA" else "sucesso"
-    elif documento.status_processamento in {"REJEITADO", "ERRO_EXTRACAO"}:
+    elif correcao_solicitada or documento.status_processamento in {"REJEITADO", "ERRO_EXTRACAO"}:
         nivel_alerta = "erro"
 
     return {
         "documento_id": documento_id,
         "status": documento.status_processamento,
         "nivel_alerta": nivel_alerta,
-        "mensagem_feedback": (ultima_analise.parecer if ultima_analise else documento.mensagem_erro),
+        "mensagem_feedback": (
+            ultima_analise.parecer if ultima_analise and not correcao_solicitada else documento.mensagem_erro
+        ),
     }
 
 
@@ -380,8 +387,15 @@ def baixar_arquivo(
         raise HTTPException(status_code=403, detail="Você não tem acesso a este documento.")
 
     conteudo = descriptografar(documento.binario.conteudo_criptografado)
+    nome_arquivo = documento.binario.nome_arquivo_original
+    nome_codificado = quote(nome_arquivo, safe="")
+    disposicao = (
+        f"inline; filename*=utf-8''{nome_codificado}"
+        if nome_codificado != nome_arquivo
+        else f'inline; filename="{nome_arquivo}"'
+    )
     return Response(
         content=conteudo,
         media_type=documento.binario.mime_type,
-        headers={"Content-Disposition": f'inline; filename="{documento.binario.nome_arquivo_original}"'},
+        headers={"Content-Disposition": disposicao},
     )

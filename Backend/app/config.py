@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding="utf-8", hide_input_in_errors=True, extra="ignore")
     app_env: Literal["development", "homologation"] = "development"
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    public_frontend_url: str | None = None
     smtp_enabled: bool = True
     app_name: str = "ValidaDoc API"
     database_url: str = "mysql+pymysql://root:@127.0.0.1:3306/validadoc"
@@ -36,6 +37,23 @@ class Settings(BaseSettings):
     smtp_username: str = ""
     smtp_password: str = ""
     smtp_from_email: str = "no-reply@validadoc.com.br"
+
+    @field_validator("public_frontend_url")
+    @classmethod
+    def validar_url_publica(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if not value:
+            return None
+        origin = _origem_frontend(value, info.data.get("app_env"))
+        if not origin:
+            raise ValueError("public_frontend_url deve ser uma origem HTTPS sem caminho")
+        return origin
+
+    def origem_recuperacao(self) -> str | None:
+        if self.public_frontend_url:
+            return self.public_frontend_url
+        if len(self.cors_origins) == 1:
+            return _origem_frontend(self.cors_origins[0], self.app_env)
+        return None
 
     @field_validator("cors_origins")
     @classmethod
@@ -71,5 +89,25 @@ class Settings(BaseSettings):
             except (ValueError, TypeError):
                 raise ValueError("encryption_key deve ser uma chave Fernet válida") from None
         return value
+
+def _origem_frontend(value: str, ambiente: str | None) -> str | None:
+    if any(c.isspace() or ord(c) < 32 or c in "\\*" for c in value):
+        return None
+    try:
+        url = urlsplit(value)
+        local = url.hostname in {"localhost", "127.0.0.1", "::1"}
+        esquema_valido = (url.scheme == "https" and not local) or (
+            ambiente == "development" and local and url.scheme in {"http", "https"}
+        )
+        if (
+            not esquema_valido or not url.hostname or url.username is not None
+            or url.password is not None or url.port == 0 or url.path not in {"", "/"}
+            or "?" in value or "#" in value
+        ):
+            return None
+    except ValueError:
+        return None
+    return f"{url.scheme}://{url.netloc}"
+
 
 settings = Settings()

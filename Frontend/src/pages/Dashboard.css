@@ -534,3 +534,127 @@
   .bi-kpi-grid { grid-template-columns: repeat(2, 1fr); }
   .bi-chart-grid { grid-template-columns: 1fr; }
 }
+
+/* Fila operacional do analista */
+.fila-visao { margin-bottom: 26px; }
+.fila-visao > header, .fila-preview > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.fila-visao > header { margin-bottom: 13px; }
+.fila-visao h2, .fila-preview h3 { margin: 0; color: #213a2d; }
+.fila-visao h2 { font-size: 22px; }
+.fila-preview {
+  overflow: hidden;
+  border: 1px solid #dce7df;
+  border-radius: 12px;
+  background: #fff;
+}
+.fila-preview > header { padding: 13px 16px; border-bottom: 1px solid #e8eee9; }
+.fila-preview h3 { font-size: 15px; }
+.fila-preview header a { color: #176747; font-size: 13px; font-weight: 700; }
+.fila-contadores.bi-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.fila-contador { align-items: center; text-decoration: none; }
+.fila-contador > svg { margin-left: auto; flex: 0 0 auto; color: #49745d; }
+.fila-contador .bi-kpi-copy small { color: #365243; }
+.fila-pagina > header { margin-bottom: 20px; }
+.fila-pagina > header .muted { margin: 5px 0 0; }
+.fila-filtros { display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; }
+.fila-filtros .fila-busca { flex: 1 1 260px; }
+.fila-edital {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  color: #405648;
+  font-size: 13px;
+  font-weight: 700;
+}
+.fila-edital select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid #dce4df;
+  border-radius: 8px;
+  background: #fff;
+  color: #344b3c;
+  font: inherit;
+}
+.fila-filtros .fila-edital { padding: 0; border: 0; background: transparent; }
+.fila-painel { overflow: hidden; }
+.fila-lista { margin: 0; padding: 0; list-style: none; }
+.fila-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(108px, auto);
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  color: #2d4436;
+}
+.fila-item + .fila-item { border-top: 1px solid #e8eee9; }
+.fila-item > div { min-width: 0; overflow-wrap: anywhere; }
+.fila-pessoa, .fila-motivo, .fila-espera, .fila-acoes { display: grid; align-content: center; gap: 4px; }
+.fila-pessoa strong { font-size: 14px; }
+.fila-pessoa small, .fila-espera { color: #4f6358; font-size: 12px; }
+.fila-motivo strong { font-size: 13px; }
+.fila-categoria {
+  justify-self: start;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #edf2ef;
+  color: #345344;
+  font-size: 11px;
+  font-weight: 700;
+}
+.fila-categoria-atencao { background: #fff1d9; color: #764907; }
+.fila-categoria-prontas { background: #e7f4ec; color: #186042; }
+.fila-tempo { display: flex; align-items: center; gap: 5px; }
+.fila-tempo svg { flex: 0 0 auto; }
+.fila-acoes { justify-items: start; }
+.fila-acao {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid #d6e8dd;
+  border-radius: 6px;
+  color: #176647;
+  background: #edf7f0;
+  text-align: left;
+  text-decoration: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.fila-acao:hover { background: #def0e5; }
+.fila-resumo { background: #fff; }
+.fila-estado { display: grid; justify-items: center; gap: 9px; margin: 0; padding: 24px 16px; text-align: center; color: #4f6358; }
+.fila-estado p { margin: 0; }
+.fila-estado svg { vertical-align: middle; }
+p.fila-estado { display: flex; justify-content: center; align-items: center; }
+.fila-erro { color: #8e302e; }
+
+@media (max-width: 1100px) {
+  .fila-item { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fila-acoes { display: flex; flex-wrap: wrap; justify-content: flex-end; }
+  .fila-contador > svg { display: none; }
+}
+
+@media (max-width: 650px) {
+  .fila-contadores.bi-kpi-grid { grid-template-columns: 1fr; gap: 8px; }
+  .fila-contador { padding: 10px 12px; }
+  .fila-contador > svg { display: block; }
+  .fila-filtros .fila-busca { flex-basis: 100%; }
+  .fila-filtros .fila-edital { flex: 1 1 150px; }
+  .fila-filtros .fila-edital select { width: 100%; }
+  .fila-item { grid-template-columns: 1fr; gap: 9px; }
+  .fila-acoes { justify-content: flex-start; }
+  .fila-acao { min-height: 40px; }
+}

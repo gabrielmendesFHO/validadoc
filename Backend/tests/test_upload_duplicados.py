@@ -22,7 +22,7 @@ async def _enviar(
         status_funil=StatusJornada.DOCS_PENDENTES,
     )
     solicitado = SimpleNamespace(id=solicitado_id, processo_id=30, nome_documento="RESIDENCIA")
-    def obter(modelo, _id):
+    def obter(modelo, _id, **_opcoes):
         if modelo is Inscricoes:
             return inscricao
         if modelo is DocumentosSolicitados:
@@ -32,7 +32,8 @@ async def _enviar(
         return None
 
     db.get.side_effect = obter
-    db.query.return_value.join.return_value.filter.return_value.all.return_value = anteriores
+    consulta = db.query.return_value.join.return_value.filter.return_value
+    consulta.options.return_value.with_for_update.return_value.all.return_value = anteriores
     monkeypatch.setattr(documentos, "descriptografar", descriptografar_fn or (lambda valor: valor))
     monkeypatch.setattr(documentos, "criptografar", lambda valor: valor)
     monkeypatch.setattr(

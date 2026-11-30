@@ -2,14 +2,15 @@
 
 import json
 from datetime import datetime, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..dependencies import exigir_perfil
+from ..dependencies import exigir_perfil, obter_inscricao_para_alteracao
 from ..models import (
     AnalisesOcr,
     DocumentosEnviados,
@@ -20,7 +21,15 @@ from ..models import (
     StatusJornada,
     Usuarios,
 )
-from ..services.indicadores_dashboard import STATUS_COM_ERRO, criterio_dificuldade, documentos_vigentes
+from ..services.indicadores_dashboard import (
+    CATEGORIA_POR_MOTIVO,
+    MOTIVOS_FILA,
+    STATUS_COM_ERRO,
+    criterio_dificuldade,
+    documentos_vigentes,
+    filtro_busca_inscricao,
+    motivo_fila_operacional,
+)
 
 router = APIRouter(tags=["Painel operacional"])
 
@@ -71,6 +80,77 @@ def metricas_funil(
     }
 
 
+@router.get("/dashboard/fila")
+def listar_fila_operacional(
+    categoria: Literal["PRONTAS", "ATENCAO", "AGUARDANDO_CANDIDATO"] | None = None,
+    processo_id: int | None = None,
+    busca: str = Query(default="", max_length=100),
+    pagina: int = Query(default=1, ge=1),
+    por_pagina: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _usuario: Usuarios = Depends(exigir_perfil("ANALISTA", "ADMIN")),
+):
+    """Lista próximas ações e conta cada categoria no edital selecionado."""
+    consulta = (
+        db.query(
+            Inscricoes.id.label("inscricao_id"),
+            Inscricoes.processo_id,
+            Inscricoes.status_funil,
+            Inscricoes.ultima_atividade,
+            Usuarios.nome_completo.label("candidato"),
+            Usuarios.email,
+            ProcessosBolsa.nome.label("processo"),
+            motivo_fila_operacional().label("motivo"),
+        )
+        .join(Usuarios, Inscricoes.candidato_id == Usuarios.id)
+        .join(ProcessosBolsa, Inscricoes.processo_id == ProcessosBolsa.id)
+        .filter(Inscricoes.status_funil.notin_((StatusJornada.CONCLUIDO, StatusJornada.ABANDONO)))
+    )
+    if processo_id is not None:
+        consulta = consulta.filter(Inscricoes.processo_id == processo_id)
+    fila = consulta.subquery()
+
+    contadores = dict.fromkeys(MOTIVOS_FILA, 0)
+    for motivo, quantidade in db.query(fila.c.motivo, func.count()).group_by(fila.c.motivo):
+        contadores[CATEGORIA_POR_MOTIVO[motivo]] += quantidade
+
+    consulta = db.query(fila)
+    if categoria:
+        consulta = consulta.filter(fila.c.motivo.in_(MOTIVOS_FILA[categoria]))
+    termo = busca.strip()
+    if termo:
+        consulta = consulta.filter(filtro_busca_inscricao(termo, fila.c.inscricao_id, fila.c.candidato))
+    total = consulta.count()
+    prioridade = case(*(
+        (fila.c.motivo.in_(motivos), ordem)
+        for ordem, motivos in enumerate(MOTIVOS_FILA.values())
+    ))
+    registros = (
+        consulta.order_by(prioridade, fila.c.ultima_atividade.asc(), fila.c.inscricao_id.asc())
+        .offset((pagina - 1) * por_pagina)
+        .limit(por_pagina)
+        .all()
+    )
+    itens = []
+    for linha in registros:
+        grupo = CATEGORIA_POR_MOTIVO[linha.motivo]
+        itens.append({
+            **linha._mapping,
+            "categoria": grupo,
+            "responsavel": "CANDIDATO" if grupo == "AGUARDANDO_CANDIDATO" else "ANALISTA",
+        })
+
+    editais = db.query(ProcessosBolsa.id, ProcessosBolsa.nome).order_by(ProcessosBolsa.nome, ProcessosBolsa.id)
+    return {
+        "itens": itens,
+        "pagina": pagina,
+        "por_pagina": por_pagina,
+        "total": total,
+        "contadores": contadores,
+        "editais": [{"id": edital.id, "nome": edital.nome} for edital in editais],
+    }
+
+
 @router.get("/dashboard/estagnadas")
 def listar_estagnadas(
     busca: str = Query(default="", max_length=100),
@@ -96,11 +176,7 @@ def listar_estagnadas(
         consulta = consulta.filter(Inscricoes.processo_id == processo_id)
     termo = busca.strip()
     if termo:
-        consulta = consulta.filter(
-            Inscricoes.id == int(termo)
-            if termo.isdigit()
-            else Usuarios.nome_completo.ilike(f"%{termo}%")
-        )
+        consulta = consulta.filter(filtro_busca_inscricao(termo, Inscricoes.id, Usuarios.nome_completo))
 
     total = consulta.count()
     registros = (
@@ -165,6 +241,9 @@ def resumo_inscricao(
         for solicitado in solicitados:
             documento = por_pessoa.get((membro_id, solicitado.id))
             analise = analises.get(documento.id) if documento else None
+            motivo = documento.mensagem_erro if documento else None
+            if analise and analise.parecer and documento.status_processamento != "CORRECAO_SOLICITADA":
+                motivo = analise.parecer
             documentos.append({
                 "id": documento.id if documento else None,
                 "solicitado_id": solicitado.id,
@@ -172,7 +251,7 @@ def resumo_inscricao(
                 "obrigatorio": bool(solicitado.obrigatorio),
                 "status": documento.status_processamento if documento else "PENDENTE",
                 "status_auditoria": analise.status_auditoria if analise else None,
-                "motivo": ((analise.parecer if analise else None) or documento.mensagem_erro) if documento else None,
+                "motivo": motivo,
             })
         pessoas.append({"membro_id": membro_id, "nome": nome, "tipo": tipo, "documentos": documentos})
     return {
@@ -224,6 +303,7 @@ def obter_auditoria(
         .order_by(DocumentosEnviados.criado_em.desc(), DocumentosEnviados.id.desc())
         .all()
     )
+    vigentes = {documento.id for documento in documentos_vigentes(db, inscricao_id)}
     for documento in enviados:
         analise = (
             db.query(AnalisesOcr)
@@ -239,6 +319,8 @@ def obter_auditoria(
                 "categoria": solicitado.nome_documento if solicitado else "OUTRO",
                 "pessoa": membro.nome_completo if membro else candidato.nome_completo,
                 "membro_id": documento.membro_id,
+                "vigente": documento.id in vigentes,
+                "obrigatorio": bool(solicitado and solicitado.obrigatorio),
                 "status_processamento": documento.status_processamento,
                 "status_auditoria": analise.status_auditoria if analise else "PENDENTE",
                 "parecer_ia": analise.parecer if analise else documento.mensagem_erro,
@@ -294,11 +376,11 @@ def registrar_parecer_manual(
     if decisao not in {"APROVAR", "REJEITAR"}:
         raise HTTPException(status_code=422, detail="A decisão deve ser APROVAR ou REJEITAR.")
 
-    inscricao = db.get(Inscricoes, inscricao_id)
-    if inscricao is None:
-        raise HTTPException(status_code=404, detail="Inscrição não encontrada.")
+    inscricao = obter_inscricao_para_alteracao(db, inscricao_id)
     if inscricao.status_funil == StatusJornada.ABANDONO:
         raise HTTPException(status_code=409, detail="Uma inscrição abandonada não pode receber parecer.")
+    if inscricao.status_geral == "CORRECAO_SOLICITADA":
+        raise HTTPException(status_code=409, detail="Aguarde o candidato concluir o reenvio dos documentos.")
 
     inscricao.status_geral = "APTO" if decisao == "APROVAR" else "NAO_APTO"
     inscricao.status_funil = StatusJornada.CONCLUIDO

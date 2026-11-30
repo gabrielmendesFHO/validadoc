@@ -1,13 +1,89 @@
-import { ChevronLeft, ChevronRight, Loader2, Search } from "lucide-react";
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import api from "../api/client";
+import { ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { useLocation, useSearchParams } from "react-router-dom";
+import DashboardDrawer from "../components/DashboardDrawer";
+import { FiltroEdital, ListaFila } from "../components/FilaOperacional";
 import { AnalystLayout } from "../components/PortalLayouts";
+import useFilaOperacional from "../hooks/useFilaOperacional";
+import { atualizarFiltrosFila, CATEGORIAS_FILA, lerFiltrosFila } from "../lib/filaAuditoria";
+import "./Dashboard.css";
 
-export default function FilaAuditoria({ onLogout }) {
-  const navigate = useNavigate(); const [busca, setBusca] = useState(""); const [pagina, setPagina] = useState(1);
-  const [dados, setDados] = useState({ itens: [], total: 0, por_pagina: 20 }); const [carregando, setCarregando] = useState(true); const [erro, setErro] = useState("");
-  useEffect(() => { const timer = setTimeout(() => { setCarregando(true); api.get("/dashboard/estagnadas", { params: { busca, pagina } }).then(({ data }) => setDados(data)).catch((err) => setErro(err.response?.data?.detail || "Não foi possível carregar a fila.")).finally(() => setCarregando(false)); }, 250); return () => clearTimeout(timer); }, [busca, pagina]);
-  const inicio = dados.total ? (pagina - 1) * dados.por_pagina + 1 : 0; const fim = Math.min(pagina * dados.por_pagina, dados.total);
-  return <AnalystLayout onLogout={onLogout}><div className="analyst-page"><header><div><p className="eyebrow">AUDITORIA</p><h1>Fila de atenção e auditoria</h1></div><span className="status-chip">{dados.total} PENDENTE{dados.total === 1 ? "" : "S"}</span></header><div className="table-tools"><label><Search size={17}/><input value={busca} onChange={(event) => { setBusca(event.target.value); setPagina(1); }} placeholder="Buscar candidato ou nº da inscrição" /></label></div>{erro && <div className="alert error-alert">{erro}</div>}<section className="data-panel"><table className="data-table"><thead><tr><th>Candidato</th><th>ID inscrição</th><th>Edital</th><th>Motivo</th><th>Última atividade</th><th></th></tr></thead><tbody>{carregando ? <tr><td colSpan="6" className="queue-empty"><Loader2 className="spin" size={18}/> Carregando fila...</td></tr> : dados.itens.length === 0 ? <tr><td colSpan="6" className="queue-empty">Nenhuma inscrição exige atenção no momento.</td></tr> : dados.itens.map((linha) => <tr key={linha.inscricao_id}><td><strong>{linha.candidato}</strong><small>{linha.email}</small></td><td>#{linha.inscricao_id}</td><td>{linha.processo}</td><td><span className="table-badge">{linha.situacao.replaceAll("_", " ")}</span></td><td>{linha.ultima_atividade ? new Date(linha.ultima_atividade).toLocaleString("pt-BR") : "—"}</td><td><button className="row-action" title="Abrir auditoria" onClick={() => navigate(`/auditoria/${linha.inscricao_id}`)}><ChevronRight size={18}/></button></td></tr>)}</tbody></table><footer><span>Mostrando {inicio}–{fim} de {dados.total} inscrições</span><span className="queue-pagination"><button disabled={pagina === 1} onClick={() => setPagina((atual) => atual - 1)}><ChevronLeft size={16}/></button>{pagina}<button disabled={fim >= dados.total} onClick={() => setPagina((atual) => atual + 1)}><ChevronRight size={16}/></button></span></footer></section></div></AnalystLayout>;
+const RESUMO = { titulo: "Inscrição na fila", descricao: "Consulte as pessoas e os documentos da inscrição.", dificuldade: false };
+const ROTULOS_ETAPA = {
+  PRE_CADASTRADO: "Pré-cadastro", KYC_PENDENTE: "KYC pendente", KYC_VALIDADO: "KYC validado",
+  FAMILIA_PENDENTE: "Grupo familiar", DOCS_PENDENTES: "Documentos", PRONTO_AUDITORIA: "Pronto para auditoria",
+};
+
+export default function FilaAuditoria({ usuario, onLogout }) {
+  const location = useLocation();
+  const [params, setParams] = useSearchParams();
+  const filtros = lerFiltrosFila(params, location.state?.filaBusca);
+  const consulta = useFilaOperacional(filtros);
+  const { busca, categoria, processo_id, pagina } = filtros;
+  const { dados, editais } = consulta;
+  const inicio = dados?.itens.length ? (pagina - 1) * dados.por_pagina + 1 : 0;
+  const fim = dados?.itens.length ? inicio + dados.itens.length - 1 : 0;
+  const temFiltro = Boolean(busca || categoria || processo_id);
+
+  function atualizar(alteracoes) {
+    const digitando = Object.hasOwn(alteracoes, "busca");
+    const novaBusca = digitando ? alteracoes.busca : busca;
+    setParams(anteriores => atualizarFiltrosFila(anteriores, alteracoes), {
+      replace: digitando,
+      state: { ...location.state, filaBusca: novaBusca },
+    });
+  }
+
+  function abrirResumo(inscricaoId) {
+    const proximos = new URLSearchParams(params);
+    proximos.set("resumo", "todas");
+    proximos.set("inscricao", String(inscricaoId));
+    setParams(proximos, { state: { ...location.state, resumoBusca: String(inscricaoId) } });
+  }
+
+  function fecharResumo() {
+    const proximos = new URLSearchParams(params);
+    for (const campo of ["resumo", "resumo_busca", "resumo_pagina", "inscricao"]) proximos.delete(campo);
+    setParams(proximos, { replace: true, state: { filaBusca: busca } });
+  }
+
+  return <AnalystLayout usuario={usuario} onLogout={onLogout}>
+    <div className="analyst-page fila-pagina">
+      <header>
+        <div><p className="eyebrow">AUDITORIA</p><h1>Fila de atenção e auditoria</h1>
+          <p className="muted">Veja o motivo da espera e quem deve agir em cada inscrição.</p>
+        </div>
+        {dados && <span className="status-chip">{dados.total} {dados.total === 1 ? "inscrição" : "inscrições"}</span>}
+      </header>
+      <div className="table-tools fila-filtros">
+        <label className="fila-busca"><Search size={17} aria-hidden="true"/>
+          <input aria-label="Buscar candidato ou inscrição" value={busca} maxLength={100}
+            onChange={event => atualizar({ busca: event.target.value })} placeholder="Buscar candidato ou nº da inscrição"/>
+        </label>
+        <label className="fila-edital"><span>Categoria</span>
+          <select aria-label="Filtrar fila por categoria" value={categoria} onChange={event => atualizar({ categoria: event.target.value })}>
+            <option value="">Todas as categorias</option>
+            {CATEGORIAS_FILA.map(item => <option key={item.id} value={item.id}>{item.rotulo}</option>)}
+          </select>
+        </label>
+        <FiltroEdital editais={editais} processo={processo_id} onChange={valor => atualizar({ processo_id: valor })}/>
+      </div>
+      <section className="data-panel fila-painel" aria-label="Resultados da fila" aria-busy={consulta.carregando}>
+        <ListaFila consulta={consulta} abrirResumo={abrirResumo}
+          vazio={pagina > 1 && dados?.total > 0 ? "Nenhuma inscrição nesta página." : temFiltro ? "Nenhuma inscrição encontrada para os filtros selecionados." : "Nenhuma inscrição encontrada na fila."}
+          acaoVazio={pagina > 1 && dados?.total > 0
+            ? <button type="button" className="secondary-button" onClick={() => atualizar({ pagina: 1 })}>Voltar à primeira página</button>
+            : temFiltro && <button type="button" className="secondary-button"
+              onClick={() => atualizar({ busca: "", categoria: "", processo_id: "" })}>Limpar filtros</button>}/>
+        {dados && dados.itens.length > 0 && <footer>
+          <span>Mostrando {inicio}–{fim} de {dados.total} inscrições</span>
+          <div className="queue-pagination">
+            <button type="button" aria-label="Página anterior da fila" disabled={pagina === 1} onClick={() => atualizar({ pagina: pagina - 1 })}><ChevronLeft size={16}/></button>
+            <span>Página {pagina}</span>
+            <button type="button" aria-label="Próxima página da fila" disabled={fim >= dados.total} onClick={() => atualizar({ pagina: pagina + 1 })}><ChevronRight size={16}/></button>
+          </div>
+        </footer>}
+      </section>
+    </div>
+    {params.get("resumo") === "todas" && <DashboardDrawer selecao={RESUMO} rotulosStatus={ROTULOS_ETAPA} onClose={fecharResumo}/>}
+  </AnalystLayout>;
 }
