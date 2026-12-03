@@ -1107,3 +1107,39 @@
 @media (prefers-reduced-motion: reduce) {
   .brand-button { transition: none; }
 }
+
+.candidate-feedback {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.candidate-feedback > svg { flex: 0 0 auto; margin-top: 1px; }
+.candidate-feedback b, .candidate-feedback > span > span { display: block; }
+.candidate-feedback-andamento { color: #344d66; background: #edf4fa; border-color: #ccdced; }
+.candidate-feedback-sucesso { color: #166145; background: #ecf8f0; border-color: #c6e6d4; }
+.candidate-feedback-aviso { color: #754911; background: #fff8e5; border-color: #eed799; }
+.candidate-feedback-erro { color: #8b2929; background: #fff0f0; border-color: #efc4c4; }
+.kyc-card > .candidate-feedback, .family-content .candidate-feedback { margin-bottom: 16px; }
+
+.candidate-dashboard .inline-upload { position: relative; }
+.candidate-dashboard .inline-upload:has(input:disabled) { opacity: .65; cursor: not-allowed; }
+.candidate-dashboard .inline-upload:focus-within { outline: 2px solid #176f47; outline-offset: 3px; }
+.candidate-dashboard .inline-upload input {
+  position: absolute;
+  display: block;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.journey-card .resultado-final { flex-direction: column; gap: 4px; }
+.journey-card .resultado-final strong,
+.journey-card .resultado-final span { color: inherit; font: inherit; }
+.journey-card .resultado-final strong { font-weight: 750; }
+.family-preview-hint { margin: 6px 0 0; color: #4b5563; font-size: 13px; }

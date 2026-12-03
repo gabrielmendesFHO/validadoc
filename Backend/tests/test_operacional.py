@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 import json
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -15,8 +16,9 @@ from app.models import (
     MembrosFamilia, ProcessosBolsa, StatusJornada, Usuarios,
 )
 from app.routes.operacional import router
-from app.routes import documentos as documentos_routes
+from app.routes import documentos as documentos_routes, inscricoes as inscricoes_routes
 from app.routes.inscricoes import _gerar_checklist_para_pessoa, router as inscricoes_router
+from app.services import crypto
 
 
 engine = create_engine(
@@ -29,6 +31,7 @@ TestingSession = sessionmaker(bind=engine)
 app_test = FastAPI()
 app_test.include_router(router)
 app_test.include_router(inscricoes_router)
+app_test.include_router(documentos_routes.router)
 
 
 @pytest.fixture(autouse=True)
@@ -435,6 +438,66 @@ def test_extracao_considera_reenvio_registrado_durante_chamada_da_ia(monkeypatch
         assert db.get(DocumentosEnviados, 2).status_processamento == "CONCLUIDO"
         assert db.get(DocumentosEnviados, 3).status_processamento == "REJEITADO"
         assert db.get(Inscricoes, 2).status_funil == StatusJornada.KYC_PENDENTE
+
+
+def test_falha_do_provedor_encerra_processamento_de_documento(client, monkeypatch):
+    _preparar_reenvio(atual="PROCESSANDO_IA")
+    monkeypatch.setattr(documentos_routes, "SessionLocal", TestingSession)
+
+    def extrair_indisponivel(*_args):
+        raise documentos_routes.GeminiExtractionError("IA temporariamente indisponível. Tente reenviar.")
+
+    monkeypatch.setattr(documentos_routes, "extrair_dados_documento", extrair_indisponivel)
+    documentos_routes._processar_ia_em_background(2, b"ficticio", "image/jpeg", "RG", 2, 3, None)
+
+    with TestingSession() as db:
+        documento = db.get(DocumentosEnviados, 2)
+        analise = db.query(AnalisesOcr).filter_by(documento_id=2, status_auditoria="ERRO").one()
+        assert documento.status_processamento == "ERRO_EXTRACAO"
+        assert "Tente reenviar" in documento.mensagem_erro
+        assert "Tente reenviar" in analise.parecer
+
+    resposta = client.get("/documentos/2/status")
+    assert resposta.status_code == 200
+    assert resposta.json()["status"] == "ERRO_EXTRACAO"
+    assert resposta.json()["nivel_alerta"] == "erro"
+
+
+def test_extracao_para_preencher_familiar_nao_impede_envio_do_mesmo_arquivo(client, monkeypatch):
+    with TestingSession() as db:
+        db.add(DocumentosSolicitados(id=1, processo_id=1, nome_documento="CNH", obrigatorio=1))
+        candidato = db.get(Usuarios, 4)
+        db.expunge(candidato)
+        db.commit()
+    app_test.dependency_overrides[get_current_user] = lambda: candidato
+    arquivo = {"file": ("cnh.pdf", b"%PDF comprovante sintetico", "application/pdf")}
+    dados = {"nome": "Familiar Ficticio", "cpf": "529.982.247-25"}
+    monkeypatch.setattr(inscricoes_routes, "extrair_dados_documento", lambda *_: {**dados, "tipo_documento": "CNH"})
+    monkeypatch.setattr(documentos_routes, "extrair_dados_documento", lambda *_: {**dados, "numero_cnh": "12345678901"})
+    monkeypatch.setattr(documentos_routes, "SessionLocal", TestingSession)
+    fernet = Fernet(Fernet.generate_key())
+    monkeypatch.setattr(crypto, "_get_fernet", lambda: fernet)
+
+    previa = client.post("/inscricoes/3/membros/extrair-documento", files=arquivo)
+    assert previa.status_code == 200
+    assert previa.json()["tipo_detectado"] == "CNH"
+    with TestingSession() as db:
+        assert db.query(DocumentosEnviados).count() == 0
+
+    cadastro = client.post("/inscricoes/3/membros", json={
+        "nome_completo": previa.json()["nome"], "cpf": previa.json()["cpf"],
+    })
+    assert cadastro.status_code == 200
+    membro_id = cadastro.json()["id"]
+
+    envio = client.post("/documentos/upload", files=arquivo, data={
+        "inscricao_id": 3, "solicitado_id": 1, "membro_id": membro_id,
+    })
+    assert envio.status_code == 202
+    with TestingSession() as db:
+        documento = db.query(DocumentosEnviados).one()
+        assert documento.membro_id == membro_id
+        assert documento.status_processamento == "CONCLUIDO"
 
 
 def test_extracao_rejeita_cpf_divergente_do_familiar_e_aceita_reenvio_corrigido(monkeypatch):

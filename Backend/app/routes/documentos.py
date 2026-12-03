@@ -7,7 +7,12 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from ..db import SessionLocal, get_db
-from ..dependencies import get_current_user, validar_status_funil
+from ..dependencies import (
+    get_current_user,
+    inscricao_tem_parecer_final,
+    obter_inscricao_para_alteracao,
+    validar_alteracao_do_candidato,
+)
 from ..models import (
     AnalisesOcr,
     DocumentoBinario,
@@ -76,6 +81,10 @@ def _processar_ia_em_background(
         # Chamada à IA
         dados_extraidos = extrair_dados_documento(conteudo_para_ia, mime_para_ia, nome_documento)
 
+        inscricao_kyc = None
+        if membro_id is None and nome_documento in {"RG", "CNH"}:
+            inscricao_kyc = obter_inscricao_para_alteracao(db, inscricao_id)
+
         documento = db.get(DocumentosEnviados, documento_id)
         if documento is None:
             return
@@ -106,7 +115,7 @@ def _processar_ia_em_background(
             status_auditoria = "POSSIVEL_DIVERGENCIA" if nivel_alerta == "aviso" else "EXTRAIDO"
 
             identidade_vigente = False
-            if membro_id is None and nome_documento in {"RG", "CNH"}:
+            if inscricao_kyc and not inscricao_tem_parecer_final(inscricao_kyc):
                 envios = db.query(DocumentosEnviados).filter_by(
                     inscricao_id=inscricao_id, solicitado_id=documento.solicitado_id, membro_id=None,
                 ).all()
@@ -126,11 +135,9 @@ def _processar_ia_em_background(
 
             # A validação do documento de identidade conclui o KYC e libera
             # imediatamente o cadastro do grupo familiar.
-            if identidade_vigente:
-                inscricao = db.get(Inscricoes, inscricao_id)
-                if inscricao and inscricao.status_funil == StatusJornada.KYC_PENDENTE:
-                    inscricao.status_funil = StatusJornada.FAMILIA_PENDENTE
-                    db.add(inscricao)
+            if identidade_vigente and inscricao_kyc.status_funil == StatusJornada.KYC_PENDENTE:
+                inscricao_kyc.status_funil = StatusJornada.FAMILIA_PENDENTE
+                db.add(inscricao_kyc)
 
             analise = AnalisesOcr(
                 documento_id=documento_id,
@@ -200,8 +207,19 @@ async def upload_documento(
     inscricao = db.get(Inscricoes, inscricao_id)
     if inscricao is None:
         raise HTTPException(status_code=404, detail="Inscrição não encontrada.")
-    if usuario.perfil == "CANDIDATO" and inscricao.candidato_id != usuario.id:
-        raise HTTPException(status_code=403, detail="Você não tem acesso a esta inscrição.")
+    validar_alteracao_do_candidato(inscricao, usuario)
+
+    conteudo_original = await file.read()
+    if not conteudo_original:
+        raise HTTPException(status_code=400, detail="Arquivo vazio.")
+    if len(conteudo_original) > TAMANHO_MAXIMO_DOCUMENTO:
+        raise HTTPException(
+            status_code=413,
+            detail="Arquivo muito grande. O tamanho máximo permitido é 15 MB.",
+        )
+
+    inscricao = obter_inscricao_para_alteracao(db, inscricao_id)
+    validar_alteracao_do_candidato(inscricao, usuario)
 
     solicitado = db.get(DocumentosSolicitados, solicitado_id)
     if solicitado is None or solicitado.processo_id != inscricao.processo_id:
@@ -220,15 +238,6 @@ async def upload_documento(
     }:
         if membro_id is not None or solicitado.nome_documento not in {"RG", "RG_VERSO", "CNH"}:
             raise HTTPException(status_code=403, detail="Conclua a validação de identidade (KYC) antes de enviar outros documentos.")
-
-    conteudo_original = await file.read()
-    if not conteudo_original:
-        raise HTTPException(status_code=400, detail="Arquivo vazio.")
-    if len(conteudo_original) > TAMANHO_MAXIMO_DOCUMENTO:
-        raise HTTPException(
-            status_code=413,
-            detail="Arquivo muito grande. O tamanho máximo permitido é 15 MB.",
-        )
 
     # Anti-Fraude: bloquear arquivo byte-a-byte idêntico a outro já enviado nesta inscrição
     outros_binarios = (
@@ -255,7 +264,10 @@ async def upload_documento(
         if conteudo_anterior == conteudo_original:
             raise HTTPException(
                 status_code=422,
-                detail="Arquivo duplicado: este arquivo já foi enviado para outro documento desta inscrição.",
+                detail=(
+                    "Arquivo duplicado: este arquivo já foi enviado em outro campo desta inscrição. "
+                    "Para reenviar o mesmo arquivo, use o campo original. Para este campo, selecione o documento correspondente."
+                ),
             )
 
     mime_type = _detectar_mime(file.filename)

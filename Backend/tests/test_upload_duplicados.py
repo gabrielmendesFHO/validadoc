@@ -12,17 +12,18 @@ from app.routes import documentos
 async def _enviar(
     monkeypatch, anteriores, conteudo=b"mesmo arquivo", solicitado_id=2,
     membro_id=None, descriptografar_fn=None, membro_inscricao_id=10,
-    membro_existe=True,
+    membro_existe=True, status_funil=StatusJornada.DOCS_PENDENTES, status_geral="PENDENTE",
 ):
     db = MagicMock()
     inscricao = SimpleNamespace(
         id=10,
         candidato_id=20,
         processo_id=30,
-        status_funil=StatusJornada.DOCS_PENDENTES,
+        status_funil=status_funil,
+        status_geral=status_geral,
     )
     solicitado = SimpleNamespace(id=solicitado_id, processo_id=30, nome_documento="RESIDENCIA")
-    def obter(modelo, _id):
+    def obter(modelo, _id, **_opcoes):
         if modelo is Inscricoes:
             return inscricao
         if modelo is DocumentosSolicitados:
@@ -113,3 +114,15 @@ async def test_rejeita_membro_de_outra_inscricao_antes_de_persistir(monkeypatch)
         await _enviar(monkeypatch, [], membro_id=5, membro_inscricao_id=99)
     assert erro.value.status_code == 400
     assert "membro_id inválido" in erro.value.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_funil,status_geral", [
+    (StatusJornada.CONCLUIDO, "APTO"),
+    (StatusJornada.CONCLUIDO, "NAO_APTO"),
+    (StatusJornada.DOCS_PENDENTES, "NAO_APTO"),
+])
+async def test_candidato_nao_envia_documento_apos_parecer_final(monkeypatch, status_funil, status_geral):
+    with pytest.raises(HTTPException) as erro:
+        await _enviar(monkeypatch, [], status_funil=status_funil, status_geral=status_geral)
+    assert erro.value.status_code == 409

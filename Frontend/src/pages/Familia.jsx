@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, FileUp, Pencil, Plus, Save, Trash2, Users, X } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import api from "../api/client";
+import AvisoCandidato from "../components/AvisoCandidato";
 import { CandidateTopbar } from "../components/PortalLayouts";
 
 const FORMULARIO_VAZIO = {
@@ -13,7 +14,11 @@ const FORMULARIO_VAZIO = {
 
 export default function Familia({ onLogout }) {
   const navigate = useNavigate();
-  const [inscricaoId, setInscricaoId] = useState(null);
+  const { state } = useLocation();
+  const [inscricao, setInscricao] = useState(null);
+  const inscricaoId = inscricao?.id;
+  const encerrada = ["CONCLUIDO", "ABANDONO"].includes(inscricao?.status_funil);
+  const podeEditar = Boolean(inscricao) && !encerrada;
   const [membros, setMembros] = useState([]);
   const [formulario, setFormulario] = useState(FORMULARIO_VAZIO);
   const [membroEditando, setMembroEditando] = useState(null);
@@ -27,7 +32,7 @@ export default function Familia({ onLogout }) {
   async function carregarFamilia() {
     try {
       const { data: inscricao } = await api.get("/inscricoes/minha");
-      setInscricaoId(inscricao.id);
+      setInscricao(inscricao);
       const { data } = await api.get(`/inscricoes/${inscricao.id}/membros`);
       setMembros(data);
     } catch (err) {
@@ -75,7 +80,7 @@ export default function Familia({ onLogout }) {
 
   async function lerDocumentoComIA(event) {
     const arquivo = event.target.files?.[0];
-    if (!arquivo || !inscricaoId) return;
+    if (!arquivo || !podeEditar) return;
     // Limpa o input para permitir reenvio do mesmo arquivo
     event.target.value = "";
 
@@ -99,7 +104,7 @@ export default function Familia({ onLogout }) {
 
   async function salvarMembro(event) {
     event.preventDefault();
-    if (!inscricaoId) return;
+    if (!podeEditar) return;
 
     setSalvando(true);
     setErro("");
@@ -129,6 +134,7 @@ export default function Familia({ onLogout }) {
   }
 
   async function excluirMembro(membro) {
+    if (!podeEditar) return;
     if (!window.confirm(`Tem certeza que deseja remover "${membro.nome_completo}" da família?`)) {
       return;
     }
@@ -144,7 +150,11 @@ export default function Familia({ onLogout }) {
   }
 
   async function concluirFamilia() {
-    if (!inscricaoId) return;
+    if (!podeEditar) return;
+    if (["DOCS_PENDENTES", "PRONTO_AUDITORIA"].includes(inscricao.status_funil)) {
+      navigate("/upload");
+      return;
+    }
     setConcluindo(true);
     setErro("");
     try {
@@ -210,7 +220,9 @@ export default function Familia({ onLogout }) {
               </h1>
             </div>
             <p style={{ margin: 0, color: "#6b7280", fontSize: "14px" }}>
-              Cadastre quem mora com você e participará da composição da renda familiar.
+              {encerrada
+                ? "Inscrição encerrada. Consulte os membros cadastrados."
+                : "Cadastre quem mora com você e participará da composição da renda familiar."}
             </p>
           </div>
 
@@ -234,6 +246,11 @@ export default function Familia({ onLogout }) {
           </button>
         </div>
 
+        {podeEditar && state?.identidadeValidada === inscricaoId && (
+          <AvisoCandidato tipo="sucesso" titulo="Identidade validada com sucesso"
+            mensagem="Agora, confirme a composição do seu grupo familiar."/>
+        )}
+
         {erro && (
           <div
             style={{
@@ -251,7 +268,7 @@ export default function Familia({ onLogout }) {
         )}
 
         {/* Formulário de Adicionar / Editar */}
-        <form
+        {podeEditar && <form
           onSubmit={salvarMembro}
           style={{
             background: "#f9fafb",
@@ -329,6 +346,9 @@ export default function Familia({ onLogout }) {
                   <>📷 Preencher com foto do RG / CNH</>
                 )}
               </button>
+              <p className="family-preview-hint">
+                A leitura preenche nome e CPF. Envie o arquivo no campo do familiar em Comprovantes.
+              </p>
 
               {/* Banner de feedback da leitura IA */}
               {leituraDoc.sucesso && (
@@ -521,7 +541,7 @@ export default function Familia({ onLogout }) {
               )}
             </button>
           </div>
-        </form>
+        </form>}
 
         {/* Lista de Membros Cadastrados */}
         <div>
@@ -555,7 +575,7 @@ export default function Familia({ onLogout }) {
               <Users size={32} style={{ margin: "0 auto 8px", opacity: 0.4 }} />
               <p style={{ margin: 0, fontWeight: "500" }}>Nenhum membro cadastrado ainda.</p>
               <p style={{ margin: "4px 0 0", fontSize: "13px" }}>
-                Preencha o formulário acima para adicionar quem reside com você.
+                {podeEditar && "Preencha o formulário acima para adicionar quem reside com você."}
               </p>
             </div>
           ) : (
@@ -614,7 +634,7 @@ export default function Familia({ onLogout }) {
                       </p>
                     </div>
 
-                    <div style={{ display: "flex", gap: "6px" }}>
+                    {podeEditar && <div style={{ display: "flex", gap: "6px" }}>
                       <button
                         onClick={() => iniciarEdicao(membro)}
                         title="Editar"
@@ -652,7 +672,7 @@ export default function Familia({ onLogout }) {
                       >
                         <Trash2 size={14} /> Excluir
                       </button>
-                    </div>
+                    </div>}
                   </div>
                 );
               })}
@@ -661,7 +681,7 @@ export default function Familia({ onLogout }) {
         </div>
 
         {/* Banner de Próximo Passo para Envio de Documentos */}
-        {!carregando && (
+        {!carregando && podeEditar && (
           <div
             style={{
               marginTop: "28px",

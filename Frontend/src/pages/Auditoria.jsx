@@ -160,7 +160,7 @@ export default function Auditoria({ onLogout }) {
             <label>Justificativa<textarea value={justificativa} onChange={(event) => setJustificativa(event.target.value)} placeholder="Explique os critérios considerados no parecer..." rows="4" required minLength="3"/><small>Descreva os documentos e critérios que sustentam a decisão.</small></label>
           </div>
           <div className="audit-decision-footer"><span>{decisao ? `Decisão selecionada: ${decisao === "APROVAR" ? "aprovar" : "rejeitar"}` : "Selecione uma decisão e confira a justificativa para salvar."}</span><button className="brand-button" disabled={salvando || !decisao || justificativa.trim().length < 3}>{salvando ? <Loader2 className="spin" size={17}/> : <ShieldCheck size={17}/>} Salvar parecer</button></div>
-          {concluido && <div className="alert success-alert" role="status"><CheckCircle2 size={18}/><span>Parecer salvo. Resultado: <strong>{rotuloStatus(concluido.status_geral)}</strong>.</span></div>}
+          {concluido && <div className={"alert " + (concluido.status_geral === "NAO_APTO" ? "error-alert" : "success-alert")} role="status"><CheckCircle2 size={18}/><span>Parecer salvo. Resultado: <strong>{rotuloStatus(concluido.status_geral)}</strong>.</span></div>}
         </form>
       </>}
     </div>

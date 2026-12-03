@@ -66,14 +66,14 @@ def validar_status_funil(inscricao: Inscricoes, status_minimo: StatusJornada, us
     if usuario.perfil in {"ANALISTA", "ADMIN"}:
         return
 
-    if inscricao.status_funil == StatusJornada.ABANDONO:
+    status_atual = status_efetivo_jornada(inscricao)
+    if status_atual == StatusJornada.ABANDONO:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Esta inscrição foi abandonada e não pode avançar nas etapas.",
         )
 
     nivel_minimo = _ORDEM_JORNADA.get(status_minimo, 0)
-    status_atual = inscricao.status_funil
     nivel_atual = _ORDEM_JORNADA.get(status_atual, 0)
 
     if nivel_atual < nivel_minimo:
@@ -124,3 +124,34 @@ def usuario_pode_acessar_inscricao(usuario: Usuarios, inscricao) -> bool:
     if usuario.perfil in {"ANALISTA", "ADMIN"}:
         return True
     return usuario.id == inscricao.candidato_id
+
+
+def inscricao_tem_parecer_final(inscricao: Inscricoes) -> bool:
+    return (
+        inscricao.status_funil == StatusJornada.CONCLUIDO
+        or inscricao.status_geral in {"APTO", "NAO_APTO"}
+    )
+
+
+def status_efetivo_jornada(inscricao: Inscricoes) -> StatusJornada:
+    if inscricao_tem_parecer_final(inscricao):
+        return StatusJornada.CONCLUIDO
+    return inscricao.status_funil
+
+
+def obter_inscricao_para_alteracao(db: Session, inscricao_id: int) -> Inscricoes:
+    inscricao = db.get(Inscricoes, inscricao_id, populate_existing=True, with_for_update=True)
+    if inscricao is None:
+        raise HTTPException(status_code=404, detail="Inscrição não encontrada.")
+    return inscricao
+
+
+def validar_alteracao_do_candidato(inscricao: Inscricoes, usuario: Usuarios) -> None:
+    if not usuario_pode_acessar_inscricao(usuario, inscricao):
+        raise HTTPException(status_code=403, detail="Você não tem acesso a esta inscrição.")
+    if usuario.perfil in {"ANALISTA", "ADMIN"}:
+        return
+    if inscricao_tem_parecer_final(inscricao):
+        raise HTTPException(status_code=409, detail="Esta inscrição já recebeu o parecer final e está disponível para consulta.")
+    if inscricao.status_funil == StatusJornada.ABANDONO:
+        raise HTTPException(status_code=403, detail="Esta inscrição foi abandonada e não pode avançar nas etapas.")

@@ -9,7 +9,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..dependencies import exigir_perfil
+from ..dependencies import exigir_perfil, obter_inscricao_para_alteracao
 from ..models import (
     AnalisesOcr,
     DocumentosEnviados,
@@ -294,9 +294,7 @@ def registrar_parecer_manual(
     if decisao not in {"APROVAR", "REJEITAR"}:
         raise HTTPException(status_code=422, detail="A decisão deve ser APROVAR ou REJEITAR.")
 
-    inscricao = db.get(Inscricoes, inscricao_id)
-    if inscricao is None:
-        raise HTTPException(status_code=404, detail="Inscrição não encontrada.")
+    inscricao = obter_inscricao_para_alteracao(db, inscricao_id)
     if inscricao.status_funil == StatusJornada.ABANDONO:
         raise HTTPException(status_code=409, detail="Uma inscrição abandonada não pode receber parecer.")
 

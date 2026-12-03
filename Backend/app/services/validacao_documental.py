@@ -38,6 +38,7 @@ def validar_documento_no_upload(
         - mensagem_feedback (str): texto explicativo para exibição no card do frontend.
     """
     categoria_upper = categoria.upper()
+    avisos: List[str] = []
 
     # 1. Validação do lado do RG (Frente vs Verso)
     if categoria_upper in {"RG", "RG_VERSO"} and lado_documento_invalido(dados_extraidos, categoria_upper):
@@ -82,6 +83,11 @@ def validar_documento_no_upload(
                     )
                     return False, motivo, "erro", motivo
 
+            if not cpf_membro:
+                avisos.append("CPF do familiar não está cadastrado. O analista deve conferir a titularidade.")
+            elif not cpf_doc and categoria_upper in {"RG_VERSO", "CNH"}:
+                avisos.append("CPF não identificado no documento do familiar. O analista deve conferir a titularidade.")
+
         # --- Upload destinado ao CANDIDATO TITULAR ---
         else:
             # Não pode pertencer a nenhum dos membros já cadastrados
@@ -105,8 +111,6 @@ def validar_documento_no_upload(
                 return False, motivo, "erro", motivo
 
     # 3. Diagnóstico de qualidade e avisos (o documento é aceito, mas com alertas)
-    avisos: List[str] = []
-
     if categoria_upper == "HOLERITE":
         if dados_extraidos.get("cpf_nao_confirmado"):
             avisos.append("CPF do holerite não confirmado na leitura. O analista deve conferir a titularidade.")

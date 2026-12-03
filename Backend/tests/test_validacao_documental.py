@@ -66,25 +66,32 @@ def test_cpf_formatado_do_familiar_confere(candidato, membro_mae, categoria, cpf
     ("44455566677", None),
     (None, None),
 ])
-def test_ausencia_de_cpf_preserva_validacao_existente(candidato, membro_mae, categoria, cpf_doc, cpf_membro):
+def test_ausencia_de_cpf_nao_confirma_a_identidade_do_familiar(candidato, membro_mae, categoria, cpf_doc, cpf_membro):
     membro_mae.cpf = cpf_membro
     dados = _dados_identidade_familiar(categoria, cpf=cpf_doc)
     if categoria == "RG" and cpf_doc is None:
         dados.pop("cpf", None)  # A frente do RG normalmente não traz CPF.
-    valido, motivo, nivel, _ = validar_documento_no_upload(
+    valido, motivo, nivel, feedback = validar_documento_no_upload(
         categoria, dados, candidato, membro_mae, [membro_mae],
     )
     assert valido is True
     assert motivo is None
-    assert nivel == ("aviso" if categoria == "RG_VERSO" and cpf_doc is None else "sucesso")
+    if cpf_membro is None:
+        assert nivel == "aviso"
+        assert "CPF do familiar não está cadastrado" in feedback
+    elif categoria != "RG":
+        assert nivel == "aviso"
+        assert "CPF não identificado no documento do familiar" in feedback
+    else:
+        assert nivel == "sucesso"
 
 
-def test_familiar_sem_atributo_cpf_preserva_validacao(candidato):
+def test_familiar_sem_atributo_cpf_recebe_aviso(candidato):
     membro = SimpleNamespace(nome_completo="Jocelina da Silva")
     valido, motivo, nivel, _ = validar_documento_no_upload(
         "CNH", _dados_identidade_familiar("CNH"), candidato, membro, [membro],
     )
-    assert (valido, motivo, nivel) == (True, None, "sucesso")
+    assert (valido, motivo, nivel) == (True, None, "aviso")
 
 
 @pytest.mark.parametrize("nome,cpf", [
